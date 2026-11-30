@@ -95,4 +95,27 @@ The same steps and config line as H1. It now:
 Its buffers are on the IOS heap, where `usbstorage.c` keeps its own. Any `params` of 0 or more is
 followed by the hex dump.
 
-Results: none yet.
+### H1b, 2026-11-30: the AX88179 alone, game on SD, replays off
+
+Commit `de4b0b0`, built with devkitARM on Windows. The boot and the game ran normally.
+
+```
+55.366 usbscan: H1b ven 4 queue 132
+55.366 usbscan: version 0 00050001
+55.366 usbscan: 1 devices, 64 us
+55.366 usbscan: 0 0b95:1790 id e71f0021 token 00210001, params -4
+55.366 usbscan: attach finish 0
+55.367 usbscan: 0 0b95:1790 resume -4, params -4
+55.367 usbscan: done
+```
+
+- `GETVERSION` answers `0x50001`, as libogc expects, and `ATTACHFINISH` succeeds.
+- The AX88179's descriptors are refused with `-4` before `ATTACHFINISH` and after it, with or without
+  a resume, and with the buffers on the IOS heap. So neither the missing `GETVERSION`, the order, nor
+  where the buffers are explains H1.
+- The same id as in H1 (`e71f0021`), and token `00210001`.
+
+Still open: whether IOS refuses these requests for every device asked from the kernel, or only for
+this adapter. Next run (no new build): H1b with a USB flash drive plugged in beside the AX88179, the
+game still on SD and replays off, so USB storage stays off and H1b asks about the drive too. Nintendont's
+USB storage makes the same requests of drives from the kernel, which suggests they work there.
