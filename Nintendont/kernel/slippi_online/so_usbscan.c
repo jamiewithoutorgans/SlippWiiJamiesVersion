@@ -1,61 +1,50 @@
 /* slippi_online/so_usbscan.c
- * Hardware tests H1 and H2a (see so_usbscan.h). UNTESTED on a Wii.
+ * Hardware tests H1, H2a and H2 (see so_usbscan.h). UNTESTED on a Wii.
  *
- * H1: it asks /dev/usb/ven for its version and device list once, then reads
- * each device's descriptors (GETDEVPARAMS), as usbstorage.c and libogc's
- * usb.c do. It leaves IOS's own LAN adapter (0b95:7720) alone, as
- * usbstorage.c does. The descriptors are logged as a hex dump of IOS's
- * answer, decoded on a PC (docs/driver-layer/h1-usb-scan.md): the kernel's
- * code and data regions each have about 2 KB free (2026-11-30).
+ * H1 (test_usb_scan=1): it asks /dev/usb/ven for its version and device list
+ * once, then reads each device's descriptors (GETDEVPARAMS), as usbstorage.c
+ * and libogc's usb.c do, and logs them as a hex dump, decoded on a PC
+ * (docs/driver-layer/h1-usb-scan.md). It leaves IOS's own LAN adapter
+ * (0b95:7720) alone, as usbstorage.c does.
  *
- * H2a (docs/driver-layer/h2a-register-read.md): of an ASIX AX88179
- * (0b95:1790) it then reads four registers, the first requests to the chip
- * itself. All are vendor control reads; nothing is written to the chip.
+ * H2a (test_usb_scan=1, docs/driver-layer/h2a-register-read.md): of an ASIX
+ * AX88179 (0b95:1790) it reads four registers. Nothing is written.
  *
- * What H1 found (2026-11-30): GETVERSION answers 0x50001; the descriptors
- * come back from the kernel once every buffer IOS reads is 32-byte aligned
- * (H1 and H1b's -4 was a misaligned input); SUSPEND_RESUME answers -4 even
- * then, and the descriptors don't need it, so it is no longer asked.
+ * H2 (test_usb_scan=2, docs/driver-layer/h2-send.md): it then sets the
+ * AX88179 up (so_eth_ax88179.c) and sends 1000 numbered broadcast frames
+ * back to back, timing each bulk transfer. The first test that writes to
+ * the chip and sends anything.
  */
 #define SO_FILE_ID "usbscan"
 #include "so_usbscan.h"
+#include "so_eth.h"
 #include "so_platform.h"
 #include "so_util.h"
 #include "usb.h"
 #include "usbstorage.h"
-#include "ipc.h"
 #include "syscalls.h"
 #include "string.h"
 
 #define LIST_MAX USB_MAX_DEVICES
-#define PARAMS_OUT 0xC0		/* usbstorage.c GETDEVPARAMS_OUT_SIZE */
 #define LIST_TIMEOUT_US 500000
-#define CTRL_TIMEOUT_US 100000
-#define TIMEOUT_MSG ((struct ipcmessage *)2)
-#define TIMED_OUT -1000		/* ours: no answer before the timer (the request stays pending) */
 #define DUMP_PER_LINE 48
 #define USBV5_IOCTL_GETVERSION 0	/* libogc usb.c: should return 0x50001 */
-#define USBV5_IOCTL_CTRLMSG 18		/* usb.c */
+#define H2_FRAMES 1000
+#define H2_FRAME_LEN 155		/* a pad datagram's frame: 113 bytes of UDP payload + 42 of headers */
+#define H2_ETHERTYPE 0x88b5		/* IEEE 802 "local experimental" */
 
-/* What IOS reads and writes. Never freed: a request that times out stays
- * pending and writes here later. Each member IOS reads or writes is 32-byte
- * aligned on its own: in H1 and H1b an input 16 bytes off a 32-byte boundary
- * made IOS refuse every request that read it with -4 (IPC_EINVAL). */
+/* What IOS reads and writes, each member 32-byte aligned on its own (H1). */
 #define IOS_ALIGNED __attribute__((aligned(32)))
 typedef struct {
 	usb_device_entry list[LIST_MAX] IOS_ALIGNED;
-	u8 out[PARAMS_OUT] IOS_ALIGNED;	/* GETDEVPARAMS's answer; GETVERSION's first */
-	struct ipcmessage msg IOS_ALIGNED;
-	u32 queue_slots[4] IOS_ALIGNED;
+	u8 out[SO_ETH_PARAMS] IOS_ALIGNED;	/* GETDEVPARAMS's answer; GETVERSION's first */
 	s32 in[8] IOS_ALIGNED;		/* GETDEVPARAMS's input: the device id, then [2] the alternate setting */
-	struct _usb_msg ctrl IOS_ALIGNED;	/* a control request (usb.c's layout) */
-	u8 reg[32] IOS_ALIGNED;		/* its data */
+	u8 frame[256] IOS_ALIGNED;	/* H2's transfer: the chip's header, then the frame */
 } Io;
 
-/* H2a's reads of an AX88179: vendor control reads, request = the register
- * space, value = the register (or the PHY's address), index = the byte count
- * (or the PHY register), as Linux's drivers/net/usb/ax88179_178a.c
- * (__ax88179_read_cmd) makes them. The chip answers little-endian. */
+/* H2a's reads of an AX88179, as Linux's ax88179_178a.c makes them (see
+ * so_eth_ax88179.c): request = the register space, value = the register (or
+ * the PHY's address), index = the byte count (or the PHY register). */
 static const struct {
 	char name[8];
 	u8 request;
@@ -63,10 +52,10 @@ static const struct {
 	u8 index;
 	u8 len;
 } ax_reads[] = {
-	{"usb", 0x01, 0x02, 1, 1},	/* PHYSICAL_LINK_STATUS: 0x02 high speed, 0x04 super speed (ax88179_link_reset) */
-	{"status", 0x01, 0x03, 1, 1},	/* GENERAL_STATUS: 0x04 set on a UA2 chip, clear on a UA1 (ax88179_led_setting) */
-	{"mac", 0x01, 0x10, 6, 6},	/* NODE_ID, the MAC address (ax88179_get_mac_addr); only its first 3 bytes logged */
-	{"phy", 0x02, 0x03, 0x11, 2},	/* PHY 3's PHYSR: 0x0400 link, 0x4000 100M, 0x8000 1000M, 0x2000 full duplex (ax88179_link_reset) */
+	{"usb", 0x01, 0x02, 1, 1},	/* PHYSICAL_LINK_STATUS: 0x02 high speed (ax88179_link_reset) */
+	{"status", 0x01, 0x03, 1, 1},	/* GENERAL_STATUS: 0x04 set on a UA2 chip (ax88179_led_setting) */
+	{"mac", 0x01, 0x10, 6, 6},	/* NODE_ID (ax88179_get_mac_addr); only its first 3 bytes logged */
+	{"phy", 0x02, 0x03, 0x11, 2},	/* PHY 3's PHYSR, little-endian: 0x0400 link (ax88179_link_reset) */
 };
 
 static void dump(const u8 *p)
@@ -74,75 +63,106 @@ static void dump(const u8 *p)
 	char line[2 * DUMP_PER_LINE + 1];
 	int at, i;
 
-	for (at = 0; at < PARAMS_OUT; at += DUMP_PER_LINE) {
+	for (at = 0; at < SO_ETH_PARAMS; at += DUMP_PER_LINE) {
 		for (i = 0; i < DUMP_PER_LINE; i++)
 			so_snprintf(line + 2 * i, 3, "%02x", p[at + i]);
 		so_log("usbscan: %03x %s", at, line);
 	}
 }
 
-/* Waits for the reply to an asynchronous request on `queue`, or for an IOS
- * timer. Returns its result, or TIMED_OUT (or < 0 without a timer). */
-static s32 wait_reply(Io *io, s32 queue, u32 timeout_us)
+/* H2a. Returns < 0 if a request got no answer (no more can be made). */
+static int ax_probe(s32 id)
 {
-	struct ipcmessage *msg = NULL, *late;
-	s32 timer = TimerCreate((int)timeout_us, 0, queue, (int)TIMEOUT_MSG);
-	if (timer < 0)
-		return timer;	/* without a timer the wait could last for ever: don't wait */
-	mqueue_recv(queue, &msg, 0);
-	TimerDestroy(timer);
-	if (msg != &io->msg)
-		return TIMED_OUT;
-	mqueue_ack(msg, 0);	/* as usbstorage.c's __ven_change_thread does */
-	while (mqueue_recv(queue, &late, 1) >= 0)
-		;	/* a timer that fired with the reply (as so_platform.c's so_event_wait drops it) */
-	return (s32)io->msg.result;
-}
-
-/* A vendor control read, laid out as usb.c's __usb_control_message, but sent
- * asynchronously with a timer: usb.c's waits for ever, and a device that
- * never answered would hang the boot. */
-static s32 ctrl_read(s32 fd, Io *io, s32 queue, s32 id, int which)
-{
-	struct _usb_msg *m = &io->ctrl;
-	s32 res;
-
-	memset(m, 0, sizeof(*m));
-	memset(io->reg, 0, sizeof(io->reg));
-	m->fd = id;
-	m->ctrl.bmRequestType = USB_CTRLTYPE_DIR_DEVICE2HOST | USB_CTRLTYPE_TYPE_VENDOR | USB_CTRLTYPE_REC_DEVICE;
-	m->ctrl.bmRequest = ax_reads[which].request;
-	m->ctrl.wValue = ax_reads[which].value;
-	m->ctrl.wIndex = ax_reads[which].index;
-	m->ctrl.wLength = ax_reads[which].len;
-	m->ctrl.rpData = io->reg;
-	m->vec[0].data = m;
-	m->vec[0].len = 64;
-	m->vec[1].data = io->reg;
-	m->vec[1].len = ax_reads[which].len;
-	res = IOS_IoctlvAsync(fd, USBV5_IOCTL_CTRLMSG, 1, 1, m->vec, queue, &io->msg);
-	return res < 0 ? res : wait_reply(io, queue, CTRL_TIMEOUT_US);
-}
-
-/* H2a: stops at the first request with no answer, which stays pending with
- * io->ctrl and io->msg. */
-static void ax_probe(s32 fd, Io *io, s32 queue, s32 id)
-{
+	u8 reg[8];
 	int i;
 	for (i = 0; i < (int)(sizeof(ax_reads) / sizeof(ax_reads[0])); i++) {
 		u64 t0 = so_time_us();
-		s32 res = ctrl_read(fd, io, queue, id, i);
-		so_log("usbscan: ax %s %d [%02x %02x %02x] %u us", ax_reads[i].name, (int)res, io->reg[0],
-			io->reg[1], io->reg[2], (unsigned)(so_time_us() - t0));
-		if (res == TIMED_OUT)
-			return;
+		s32 res;
+		memset(reg, 0, sizeof(reg));
+		res = so_eth_ctrl(id, USB_CTRLTYPE_DIR_DEVICE2HOST | USB_CTRLTYPE_TYPE_VENDOR | USB_CTRLTYPE_REC_DEVICE,
+			ax_reads[i].request, ax_reads[i].value, ax_reads[i].index, reg, ax_reads[i].len);
+		so_log("usbscan: ax %s %d [%02x %02x %02x] %u us", ax_reads[i].name, (int)res, reg[0], reg[1], reg[2],
+			(unsigned)(so_time_us() - t0));
+		if (res == SO_ETH_TIMED_OUT || res == SO_ETH_STUCK)
+			return -1;
 	}
+	return 0;
 }
 
-void so_usbscan_log(void)
+/* H2: set up, then 1000 frames, each timed. The log gets a summary, with
+ * the times by bucket as so_socket.c's send_hist has them. */
+static void h2_send(Io *io, s32 id)
+{
+	static const u32 bucket_us[5] = {500, 1000, 2000, 3000, 5000};
+	SoEthDev dev;
+	u32 sent = 0, errors = 0, min_us = 0xFFFFFFFF, max_us = 0, hist[6];
+	u64 sum_us = 0, t0;
+	s32 res, last_error = 0, first[3] = {0, 0, 0};
+	u8 *frame = io->frame + so_eth_ax88179.tx_head;
+	u32 n, i, us;
+	int b;
+
+	memset(&dev, 0, sizeof(dev));
+	memset(hist, 0, sizeof(hist));
+	so_eth_info(&dev.info, id, io->out);
+	dev.drv = &so_eth_ax88179;
+	if (!dev.drv->match(&dev.info)) {
+		so_log("usbscan: H2 driver doesn't match (in %02x out %02x)", dev.info.ep_in, dev.info.ep_out);
+		return;
+	}
+	t0 = so_time_us();
+	res = dev.drv->start(&dev);
+	so_log("usbscan: H2 start %d in %u ms: %u Mbit %s duplex, out %02x max %u, mac %02x:%02x:%02x", (int)res,
+		(unsigned)((so_time_us() - t0) / 1000), dev.mbps, dev.full_duplex ? "full" : "half", dev.info.ep_out,
+		dev.info.max_packet, dev.mac[0], dev.mac[1], dev.mac[2]);
+	if (res < 0)
+		return;
+
+	/* Broadcast, from our MAC, IEEE's local experimental type, "SLPWII H2 ",
+	 * then the frame's number (big-endian), then zeros */
+	memset(io->frame, 0, sizeof(io->frame));
+	memset(frame, 0xff, 6);
+	memcpy(frame + 6, dev.mac, 6);
+	frame[12] = (u8)(H2_ETHERTYPE >> 8);
+	frame[13] = (u8)H2_ETHERTYPE;
+	memcpy(frame + 14, "SLPWII H2 ", 10);
+	for (i = 0; i < H2_FRAMES; i++) {
+		frame[24] = (u8)(i >> 24);
+		frame[25] = (u8)(i >> 16);
+		frame[26] = (u8)(i >> 8);
+		frame[27] = (u8)i;
+		n = dev.drv->tx_wrap(&dev, frame, H2_FRAME_LEN);
+		t0 = so_time_us();
+		res = so_eth_bulk(id, dev.info.ep_out, io->frame, n);
+		us = (u32)(so_time_us() - t0);
+		if (i < 3)
+			first[i] = res;
+		if (res < 0) {
+			errors++;
+			last_error = res;
+			if (res == SO_ETH_TIMED_OUT || res == SO_ETH_STUCK)
+				break;
+			continue;
+		}
+		sent++;
+		sum_us += us;
+		min_us = us < min_us ? us : min_us;
+		max_us = us > max_us ? us : max_us;
+		for (b = 0; b < 5 && us >= bucket_us[b]; b++)
+			;
+		hist[b]++;
+	}
+	so_log("usbscan: H2 %u of %u frames (%u bytes) sent, %u errors (last %d), results %d %d %d", sent, H2_FRAMES, n,
+		errors, (int)last_error, (int)first[0], (int)first[1], (int)first[2]);
+	if (sent)
+		so_log("usbscan: H2 us min %u avg %u max %u; under 0.5 1 2 3 5 ms, more: %u %u %u %u %u %u", min_us,
+			(unsigned)(sum_us / sent), max_us, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5]);
+}
+
+void so_usbscan_log(int test)
 {
 	Io *io;
-	s32 fd, queue, n, a, b;
+	s32 fd, n, a, b;
 	u64 t0;
 	int i;
 
@@ -153,28 +173,24 @@ void so_usbscan_log(void)
 		return;
 	}
 	io = (Io *)heap_alloc_aligned(0, sizeof(Io), 32);	/* (not malloca: it shuts the Wii down when it fails) */
-	fd = USB_Initialize();
-	queue = io ? mqueue_create(io->queue_slots, 4) : -1;
-	so_log("usbscan: H2a ven %d queue %d", (int)fd, (int)queue);
-	if (fd < 0 || queue < 0)
+	fd = io ? so_eth_usb_open() : -1;
+	so_log("usbscan: H2 build, test %d, ven %d", test, (int)fd);
+	if (fd < 0)
 		return;
 	memset(io->out, 0, 32);
-	a = IOS_Ioctl(fd, USBV5_IOCTL_GETVERSION, NULL, 0, io->out, 32);
+	a = so_eth_usb_ioctl(USBV5_IOCTL_GETVERSION, NULL, 0, io->out, 32, LIST_TIMEOUT_US);
 	so_log("usbscan: version %d %08x", (int)a, (unsigned)*(u32 *)io->out);
 
-	/* The first GETDEVICECHANGE on a handle answers at once (H1: in 64 to
-	 * 101 us); the timer is there in case it doesn't. */
+	/* The first GETDEVICECHANGE on a handle answers at once (H1: 64 to 101 us) */
 	t0 = so_time_us();
-	n = IOS_IoctlAsync(fd, USBV5_IOCTL_GETDEVICECHANGE, NULL, 0, io->list, sizeof(io->list), queue, &io->msg);
-	if (n >= 0)
-		n = wait_reply(io, queue, LIST_TIMEOUT_US);
+	n = so_eth_usb_ioctl(USBV5_IOCTL_GETDEVICECHANGE, NULL, 0, io->list, sizeof(io->list), LIST_TIMEOUT_US);
 	so_log("usbscan: %d devices, %u us", (int)n, (unsigned)(so_time_us() - t0));
 	if (n < 0)
 		return;
 	if (n > LIST_MAX)
 		n = LIST_MAX;
 	/* what usbstorage.c and libogc do after each list */
-	a = IOS_Ioctl(fd, USBV5_IOCTL_ATTACHFINISH, NULL, 0, NULL, 0);
+	a = so_eth_usb_ioctl(USBV5_IOCTL_ATTACHFINISH, NULL, 0, NULL, 0, LIST_TIMEOUT_US);
 	so_log("usbscan: attach finish %d", (int)a);
 
 	for (i = 0; i < n; i++) {
@@ -186,13 +202,17 @@ void so_usbscan_log(void)
 		memset(io->in, 0, sizeof(io->in));
 		io->in[0] = d->device_id;
 		memset(io->out, 0, sizeof(io->out));
-		b = IOS_Ioctl(fd, USBV5_IOCTL_GETDEVPARAMS, io->in, sizeof(io->in), io->out, PARAMS_OUT);
+		b = so_eth_usb_ioctl(USBV5_IOCTL_GETDEVPARAMS, io->in, sizeof(io->in), io->out, SO_ETH_PARAMS, LIST_TIMEOUT_US);
 		so_log("usbscan: %d %04x:%04x id %08x, params %d", i, d->vid, d->pid, (unsigned)d->device_id, (int)b);
 		if (b < 0)
 			continue;
 		dump(io->out);
-		if (d->vid == 0x0b95 && d->pid == 0x1790)
-			ax_probe(fd, io, queue, d->device_id);
+		if (d->vid == 0x0b95 && d->pid == 0x1790) {
+			if (ax_probe(d->device_id) < 0)
+				break;
+			if (test >= 2)
+				h2_send(io, d->device_id);
+		}
 	}
 	so_log("usbscan: done");
 }

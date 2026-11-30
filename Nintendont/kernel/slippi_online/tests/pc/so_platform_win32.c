@@ -340,7 +340,7 @@ u32 so_disc_idle_ms(void) { return 1000; }
 void so_disc_counters(u32 *failed, u32 *slow) { *failed = *slow = 0; }
 int so_diag_log_setting(void) { return 0; }
 int so_quick_chat_setting(void) { return 1; }
-void so_usbscan_log(void) { so_log("usbscan: no /dev/usb/ven on a PC"); }
+void so_usbscan_log(int test) { (void)test; so_log("usbscan: no /dev/usb/ven on a PC"); }
 
 u32 so_optional_codes(u8 *out, u32 room)
 {

@@ -615,7 +615,7 @@ int so_client_init(void)
 		c.config.chat = (u8)so_quick_chat_setting();	/* (the loader's setting; config.ini's chat= stands if it is not 1) */
 	so_logfile_init(so_diag_log_setting());	/* (lines before this are in no file: the heap's and the config's) */
 	if (c.config.test_usb_scan)
-		so_usbscan_log();
+		so_usbscan_log(c.config.test_usb_scan);
 	load_delay();
 	load_rumble();
 	load_ping_display();
