@@ -26,7 +26,8 @@ cd "$ROOT/Nintendont"
 make clean >/dev/null 2>&1 || true
 # One job: the upstream Makefile can compile MeleeCodes.c while the gecko
 # headers it includes are still being generated (a broken build, no error).
-make windows=1 -j1 > "$ROOT/build.log" 2>&1 || { grep -n -i "error" "$ROOT/build.log" | head -20; exit 1; }
+# (the linker's "region ... overflowed" and "undefined reference" lines don't say "error": shown too)
+make windows=1 -j1 > "$ROOT/build.log" 2>&1 || { grep -n -i "error\|overflow\|undefined reference\|multiple definition" "$ROOT/build.log" | head -20; exit 1; }
 # The kernel's memcpy returns the end of the destination, not its start: nothing linked into the
 # kernel may use the value (a library that did failed every TLS handshake on a Wii).
 python "$ROOT/tools/check_kernel_memcpy.py" "$ROOT/Nintendont/kernel/kernel.elf" || exit 1
@@ -42,7 +43,7 @@ bss_mod() { python -c "import struct;d=open('loader/loader.dol','rb').read();pri
 rm -f loader/data/zz_pad.bin
 if [ "$(bss_mod)" = "$((0x60))" ]; then
 	head -c 32 /dev/zero > loader/data/zz_pad.bin
-	make -C loader windows=1 -j1 >> "$ROOT/build.log" 2>&1 || { rm -f loader/data/zz_pad.bin; grep -n -i "error" "$ROOT/build.log" | tail -20; exit 1; }
+	make -C loader windows=1 -j1 >> "$ROOT/build.log" 2>&1 || { rm -f loader/data/zz_pad.bin; grep -n -i "error\|overflow\|undefined reference\|multiple definition" "$ROOT/build.log" | tail -20; exit 1; }
 	rm -f loader/data/zz_pad.bin
 	if [ "$(bss_mod)" = "$((0x60))" ]; then
 		echo "the loader's layout is still one that hangs at boot" >&2
