@@ -65,13 +65,17 @@
  * 1 for a 1000 Mbit link, 2 for 100 Mbit, 3 otherwise (ax88179_link_reset).
  * They decide how long the chip holds received frames back: H3 measures that.
  * The chip's bulk-in transfers are up to 1024 * (size + 2) bytes (Linux's
- * rx_urb_size): 26 KB with the largest size here. */
-#define RX_SIZE (1024 * (0x18 + 2))
+ * rx_urb_size). SlippWii caps the size at 0x0e, 16 KB, where Linux has 0x12
+ * to 0x18: nintendont's usbstorage.c never asks IOS for more than 16 KB in a
+ * transfer (MAX_TRANSFER_SIZE_V5), and in H3 (2026-11-30) a 26 KB bulk-in
+ * request never completed, under any of four settings. */
+#define RX_SIZE_BYTE 0x0e
+#define RX_SIZE (1024 * (RX_SIZE_BYTE + 2))
 static const u8 bulkin[4][5] = {
-	{7, 0x4f, 0, 0x12, 0xff},
-	{7, 0x20, 3, 0x16, 0xff},
-	{7, 0xae, 7, 0x18, 0xff},
-	{7, 0xcc, 0x4c, 0x18, 8},
+	{7, 0x4f, 0, RX_SIZE_BYTE, 0xff},
+	{7, 0x20, 3, RX_SIZE_BYTE, 0xff},
+	{7, 0xae, 7, RX_SIZE_BYTE, 0xff},
+	{7, 0xcc, 0x4c, RX_SIZE_BYTE, 8},
 };
 
 /* 0, or < 0: IOS's error, or -5 for a short transfer (IOS answers len + 8). */
