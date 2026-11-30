@@ -1,7 +1,8 @@
 # Hardware test H3: round trips through our own driver
 
 *Code: `Nintendont/kernel/slippi_online/so_usbscan.c` (`h3_echo`), `so_eth_ax88179.c` (`rx_next`),
-`tools/usbnet/h3_echo.py` (the PC side). Status: written, UNTESTED. No result yet.*
+`tools/usbnet/h3_echo.py` (the PC side). Status: H3 run once, nothing received (below); H3b
+written, UNTESTED.*
 
 ## What it answers
 
@@ -120,4 +121,40 @@ usbscan: H3 A turn us min ... avg ... max ...; ...
 
 ## Results
 
-None yet.
+### H3, 2026-11-30: nothing received
+
+Commit `2c10ea7`. The script ran its full 4 minutes on the PC's wired connection (most likely: the
+default; `--list` shows the Realtek as the only connection on the network) and sent 14400 frames,
+all captured going out. No answer.
+
+```
+41.026 usbscan: start 0 in 2740 ms: 1000 Mbit full duplex, in 82 out 03 max 512, mac 00:05:1b
+42.027 usbscan: H3 A queue 07 20 03 16 ff: 0
+52.053 eth: endpoint 82 timed out, cancel 0
+52.053 usbscan: H3 A: 0 transfers, 0 frames (...), 0 echoed, 0 other, 0 errors, 1 timeouts
+(B, C and D the same)
+```
+
+- The set-up worked again (1000 Mbit full duplex after 2.0 s).
+- **No bulk-in transfer ever completed**, under any setting, in 10 s each: not the PC's frames, and not
+  a single broadcast of the network's own (`0 other`; a home network always has some, ARP at
+  least). So the Wii received nothing at all, whatever the PC sent.
+- **Cancelling a pending transfer works**: `cancel 0`, and its answer came back (no "no answer after
+  the cancel" line), with the endpoint in byte 8 of the input as libogc places its codes.
+- What was different from the bulk transfers that work (H2's sends; `usbstorage.c`'s reads):
+  - **26 KB** requested in one transfer (Linux lets the chip send up to 1024 * (size + 2) bytes);
+    `usbstorage.c` never asks IOS for more than 16 KB (`MAX_TRANSFER_SIZE_V5`);
+  - the buffer was on the **online heap**; H2's sends and `usbstorage.c`'s transfers use the IOS heap.
+
+### H3b: what it changes
+
+- The driver caps the chip's bulk-in size at 0x0e: transfers of at most 16 KB (where Linux has 0x12 to
+  0x18). The test's settings A to D are Linux's with the same cap.
+- The receive buffer is 16 KB on the IOS heap.
+- Before the rounds, the chip's RX_CTL and MEDIUM_STATUS_MODE registers are read back and logged, to
+  check that the set-up's writes took (`usbscan: H3 rx_ctl ...`).
+- If anything arrived in A to D, a fifth round, E, repeats C with the buffer on the online heap: whether
+  the online heap can take received data, which decides where the driver's buffers can go.
+
+Steps: as above, with the same `test_usb_scan=3`; run the script with `--iface 11` (or your wired
+connection's index from `--list`).

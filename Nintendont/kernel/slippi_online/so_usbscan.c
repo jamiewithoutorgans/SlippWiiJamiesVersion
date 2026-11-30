@@ -17,7 +17,9 @@
  * H3 (test_usb_scan=3, docs/driver-layer/h3-echo.md): it sets the AX88179
  * up and, for a minute, sends back every test frame a PC sends it
  * (tools/usbnet/h3_echo.py), under four bulk-in queue settings in turn; the
- * PC measures the round trips.
+ * PC measures the round trips. H3b: in H3 (2026-11-30) no bulk-in transfer
+ * ever completed (26 KB requested, into the online heap); now 16 KB, into
+ * the IOS heap, and the receive registers are read back first.
  */
 #define SO_FILE_ID "usbscan"
 #include "so_usbscan.h"
@@ -196,12 +198,15 @@ static void h2_send(Io *io, s32 id)
 }
 
 /* H3's bulk-in queue settings, 10 s each: the chip holds received frames
- * back until a transfer fills or its timer runs out (ax88179_link_reset). */
-static const u8 h3_queues[4][5] = {
-	{7, 0x20, 3, 0x16, 0xff},	/* A: Linux's for a 1000 Mbit link at high speed (AX88179_BULKIN_SIZE[1]) */
-	{7, 0x4f, 0, 0x12, 0xff},	/* B: Linux's at start-up ([0]) */
-	{7, 0, 0, 0x12, 0xff},		/* C: B with the timer 0 */
-	{0, 0, 0, 0x12, 0xff},		/* D: C with the control byte 0 */
+ * back until a transfer fills or its timer runs out (ax88179_link_reset).
+ * Linux's, with the size capped at 0x0e (16 KB) as so_eth_ax88179.c caps it.
+ * E is C again, receiving into the online heap instead of the IOS heap. */
+static const u8 h3_queues[5][5] = {
+	{7, 0x20, 3, 0x0e, 0xff},	/* A: Linux's for a 1000 Mbit link at high speed (AX88179_BULKIN_SIZE[1]) */
+	{7, 0x4f, 0, 0x0e, 0xff},	/* B: Linux's at start-up ([0]) */
+	{7, 0, 0, 0x0e, 0xff},		/* C: B with the timer 0 */
+	{0, 0, 0, 0x0e, 0xff},		/* D: C with the control byte 0 */
+	{7, 0, 0, 0x0e, 0xff},		/* E: C, into the online heap */
 };
 
 /* H3: sends back each "SLPWII H3 " frame (from tools/usbnet/h3_echo.py) to
@@ -210,20 +215,38 @@ static const u8 h3_queues[4][5] = {
 static void h3_echo(Io *io, s32 id)
 {
 	SoEthDev dev;
-	u8 *rx = (u8 *)so_malloc(so_eth_ax88179.rx_size);	/* 26 KB: the online heap has room, the IOS heap may not */
+	/* 16 KB each: on the IOS heap, where usbstorage.c's bulk reads go, and on the online heap (E) */
+	u8 *rx_ios = (u8 *)heap_alloc_aligned(0, so_eth_ax88179.rx_size, 32);
+	u8 *rx_arena = (u8 *)so_malloc(so_eth_ax88179.rx_size);
+	u8 *rx = rx_ios;
 	u8 *reply = io->frame + so_eth_ax88179.tx_head;
+	u8 regs[4];
+	u32 total = 0;
 	int v;
 
-	if (!rx || setup(io, id, &dev) != 0) {
-		so_log("usbscan: H3 not run (buffer %d, no link?)", rx != NULL);
+	if (!rx_ios || setup(io, id, &dev) != 0) {
+		so_log("usbscan: H3 not run (IOS heap buffer %d, no link?)", rx_ios != NULL);
 		return;
 	}
+	/* RX_CTL and MEDIUM_STATUS_MODE as the chip has them (little-endian) */
+	memset(regs, 0, sizeof(regs));
+	so_log("usbscan: H3 rx_ctl %d [%02x %02x], medium %d [%02x %02x], buffers %08x %08x",
+		(int)so_eth_ctrl(id, USB_CTRLTYPE_DIR_DEVICE2HOST | USB_CTRLTYPE_TYPE_VENDOR, 0x01, 0x0b, 2, regs, 2),
+		regs[0], regs[1],
+		(int)so_eth_ctrl(id, USB_CTRLTYPE_DIR_DEVICE2HOST | USB_CTRLTYPE_TYPE_VENDOR, 0x01, 0x22, 2, regs + 2, 2),
+		regs[2], regs[3], (unsigned)(u32)rx_ios, (unsigned)(u32)rx_arena);
 	so_sleep_us(H3_SETTLE_US);
-	for (v = 0; v < 4; v++) {
+	for (v = 0; v < 5; v++) {
 		Times send, turn;
 		u32 transfers = 0, frames = 0, echoed = 0, other = 0, errors = 0, timeouts = 0, per[4] = {0, 0, 0, 0};
 		u64 end;
-		s32 res = so_eth_ax88179_rx_queue(&dev, h3_queues[v]);
+		s32 res;
+		if (v == 4) {
+			if (!total || !rx_arena)
+				break;	/* nothing came with the IOS heap's buffer, or no online heap's: E tells nothing */
+			rx = rx_arena;
+		}
+		res = so_eth_ax88179_rx_queue(&dev, h3_queues[v]);
 		so_log("usbscan: H3 %c queue %02x %02x %02x %02x %02x: %d", 'A' + v, h3_queues[v][0], h3_queues[v][1],
 			h3_queues[v][2], h3_queues[v][3], h3_queues[v][4], (int)res);
 		memset(&send, 0, sizeof(send));
@@ -273,13 +296,19 @@ static void h3_echo(Io *io, s32 id)
 				echoed++;
 			}
 			frames += nf;
+			total += nf;
 			per[nf < 4 ? (nf ? nf - 1 : 0) : 3]++;
 		}
 		so_log("usbscan: H3 %c: %u transfers, %u frames (1 %u, 2 %u, 3 %u, 4+ %u a transfer), %u echoed, %u other, "
 			"%u errors, %u timeouts", 'A' + v, transfers, frames, per[0], per[1], per[2], per[3], echoed, other,
 			errors, timeouts);
-		time_log(v == 0 ? "H3 A send" : v == 1 ? "H3 B send" : v == 2 ? "H3 C send" : "H3 D send", &send);
-		time_log(v == 0 ? "H3 A turn" : v == 1 ? "H3 B turn" : v == 2 ? "H3 C turn" : "H3 D turn", &turn);
+		{
+			char what[16];
+			so_snprintf(what, sizeof(what), "H3 %c send", 'A' + v);
+			time_log(what, &send);
+			so_snprintf(what, sizeof(what), "H3 %c turn", 'A' + v);
+			time_log(what, &turn);
+		}
 		if (res < 0) {
 			so_log("usbscan: H3 stopped (%d)", (int)res);
 			break;
