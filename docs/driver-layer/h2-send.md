@@ -1,7 +1,7 @@
 # Hardware test H2: setting the AX88179 up and sending
 
 *Code: `Nintendont/kernel/slippi_online/so_eth_ax88179.c` (the driver), `so_eth.c` (USB requests),
-`so_usbscan.c` (`h2_send`). Status: written, UNTESTED. No result yet.*
+`so_usbscan.c` (`h2_send`). Status: run once, 2026-11-30 (below).*
 
 ## What it answers
 
@@ -88,4 +88,33 @@ In Wireshark: 1000 frames, numbered 0 to 999 in bytes 24 to 27 of each, none mis
 
 ## Results
 
-None yet.
+### 2026-11-30: AX88179 to a gigabit router, Wireshark on a wired PC
+
+Commits `dc7bda9` and `11deb8c`, built with devkitARM on Windows. The boot and the game ran
+normally, and an offline game afterwards played smoothly (the Triforce removal's check).
+
+```
+52.509 ax88179: PHY status a400 after 2300 ms
+52.514 usbscan: H2 start 0 in 3045 ms: 1000 Mbit full duplex, out 03 max 512, mac 00:05:1b
+53.514 usbscan: H2 1000 of 1000 frames (163 bytes) sent, 0 errors (last 0), results 163 163 163
+53.514 usbscan: H2 us min 797 avg 991 max 995; under 0.5 1 2 3 5 ms, more: 0 1000 0 0 0 0
+```
+
+- **The set-up works.** The PHY found a link after 2.3 s (PHYSR `a400`: link, 1000 Mbit, full
+  duplex); the whole start, with Linux's 0.7 s of pauses, took 3.0 s.
+- **Every transfer was accepted**, and IOS answers a bulk transfer with its byte count (163: the
+  155-byte frame and the chip's 8-byte header).
+- **A transfer took about 1 ms, very steadily** (797 to 995 us; 1000 back to back took exactly
+  1.000 s). So regular a number looks like IOS completing bulk transfers on 1 ms USB frame
+  boundaries rather than like work taking 1 ms. That is a guess. These were back to back, each
+  started right after the last finished; a lone send, as the game makes one a frame at a random point
+  in the USB frame, may take anywhere up to that. A paced test (H2b) measures that.
+- **Wireshark caught frames 388 to 999**: 612 frames, all of them, in order, intact (155 bytes,
+  broadcast, type 0x88b5, the right text and numbers), about 1 ms apart on the PC too.
+  **Frames 0 to 387 never arrived**: the first 0.39 s after the PHY reported its link. The likely
+  reason is that the link wasn't passing traffic yet (the router's port, or the chip's), though the
+  PHY said it was up. Our path should wait a little after the link comes up before it counts on
+  sending, and its DHCP will retry anyway. H2b checks with a pause after the link.
+- For comparison only (different measures): IOS's `sendto` takes about 2 ms, after about 0.8 ms in
+  the sender's queue (docs/FINDINGS.md). Nothing here says yet how much sooner a pad reaches the
+  opponent on our path; that needs H3 and then real games through `tools/sweep/`.
