@@ -87,11 +87,18 @@ sender thread hands that same buffer to the USB bulk-out call. Receiving: a thre
 in a bulk-in read, the way `ReceiveThread` stays blocked in `recvfrom` today, and parses headers in
 place. The one copy is into the existing `RxSlot` ring.
 
+## Building here
+
+The cloud session that wrote this can't reach devkitPro's servers, so it can't build `boot.dol`.
+It compile-checks changed kernel files with Debian's `arm-none-eabi-gcc` 13.2 and the kernel's
+flags, and runs the host unit tests. A real build is `sh tools/build.sh` on Windows (BUILDING.md).
+
 ## Unknowns (each needs a Wii)
 
 1. **Can `/dev/usb/ven` see the adapter?** IOS58's `/dev/usb/ven` lists devices that IOS's other
    modules haven't claimed. We assume a non-Nintendo Ethernet adapter shows up there; that is
-   unverified. If IOS hands CDC-class devices to some other module, CDC-ECM is out. This is test H1
+   unverified. One hint that it does: `usbstorage.c` skips `0b95:7720` (IOS's own adapter) when it
+   walks that list for a drive, so IOS's adapter is listed there even while IOS's driver uses it. If IOS hands CDC-class devices to some other module, CDC-ECM is out. This is test H1
    and it decides everything else.
 2. **Sharing `/dev/usb/ven` with USB storage.** `usbstorage.c` already owns the device-change
    query (`GETDEVICECHANGE`/`ATTACHFINISH`, its own thread) for games loaded from a USB drive. Our
@@ -113,8 +120,19 @@ place. The one copy is into the existing `RxSlot` ring.
 
 ## Which chips first
 
-Ranked by how simple the driver is and how common the adapter is. To be reordered by what can
-be tested:
+The first driver is for the adapter that can be tested: an **ASIX AX88179, `0b95:1790`, bcdDevice
+0200** (reported 2026-11-30 from Windows Device Manager). It is a USB 3.0 gigabit chip; on the
+Wii it runs at USB 2.0 high speed. Things to check for it:
+
+- It packs several received frames into one bulk-in transfer, with the frame headers at the end
+  of the transfer, and the chip's bulk-in settings control how long it waits to fill a transfer.
+  For latency those must be set so it never holds a frame back. Reference: Linux
+  `drivers/net/usb/ax88179_178a.c`, `ax88179_reset()` (the bulk-in queue settings) and
+  `ax88179_rx_fixup()`.
+- ASIX also sells a newer AX88179A under the same ID. H1's log (bcdDevice, interfaces) should show
+  which one this is before any register is written.
+
+Then, ranked by how simple the driver is and how common the adapter is:
 
 1. **CDC-ECM** (USB class 2, subclass 6): one standard driver for many adapters, no
    vendor registers. Reference: Linux `drivers/net/usb/cdc_ether.c`, `usbnet_cdc_bind()`.
@@ -124,14 +142,13 @@ be tested:
 3. **Realtek RTL8152/RTL8153** (very common today; the 8153 is gigabit and runs at USB 2.0 speed):
    larger set-up, and some revisions want firmware patches. Reference: Linux
    `drivers/net/usb/r8152.c`.
-4. **ASIX AX88179/178A**: gigabit, common. Reference: Linux `drivers/net/usb/ax88179_178a.c`.
 
 Register sequences will be re-implemented from these, not copied, with the file and function named
 in a comment beside each sequence.
 
 ## Hardware tests needed (to be run by a person with a Wii)
 
-- **H1, enumeration:** a diagnostic build logs every `/dev/usb/ven` device (VID, PID, interface
+- **H1, enumeration** (code: `slippi_online/so_usbscan.c`, steps: [h1-usb-scan.md](h1-usb-scan.md)): a diagnostic build logs every `/dev/usb/ven` device (VID, PID, interface
   class/subclass, endpoints) to the SD log, with each adapter plugged in on its own and then
   together with a USB drive. Decides unknowns 1 and 2.
 - **H2, raw timing:** the same build sends 1000 broadcast frames of 113 bytes through the first
@@ -140,13 +157,13 @@ in a comment beside each sequence.
 - **H3, receive:** a PC sends frames to the Wii's MAC at 60 per second for 10 minutes. The build
   logs gaps and errors. Answers unknown 4.
 
-H1 is the next piece of code. It adds no networking, only logging.
+H1 is written (commit "kernel: test_usb_scan ..."); it adds no networking, only logging.
 
 ## Proposed order of work
 
-1. This note. **(now)**
-2. H1 diagnostic build. Wait for results.
-3. The driver interface header and a CDC-ECM driver (or whichever chip H1 shows to be available),
+1. This note. (done)
+2. H1 diagnostic build. (written, UNTESTED) **Waiting for results.**
+3. The driver interface header and an AX88179 driver,
    plus the H2/H3 tests.
 4. Netstack: ARP, IPv4, UDP, DHCP, DNS behind `so_socket.h`; PC unit tests in
    `slippi_online/tests/`.
