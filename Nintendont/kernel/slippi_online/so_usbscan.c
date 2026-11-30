@@ -12,12 +12,17 @@
  *
  * H2 (test_usb_scan=2, docs/driver-layer/h2-send.md): it then sets the
  * AX88179 up (so_eth_ax88179.c) and sends 1000 numbered broadcast frames
- * back to back, timing each bulk transfer. The first test that writes to
- * the chip and sends anything.
+ * back to back, timing each bulk transfer.
+ *
+ * H3 (test_usb_scan=3, docs/driver-layer/h3-echo.md): it sets the AX88179
+ * up and, for a minute, sends back every test frame a PC sends it
+ * (tools/usbnet/h3_echo.py), under four bulk-in queue settings in turn; the
+ * PC measures the round trips.
  */
 #define SO_FILE_ID "usbscan"
 #include "so_usbscan.h"
 #include "so_eth.h"
+#include "so_alloc.h"
 #include "so_platform.h"
 #include "so_util.h"
 #include "usb.h"
@@ -32,6 +37,10 @@
 #define H2_FRAMES 1000
 #define H2_FRAME_LEN 155		/* a pad datagram's frame: 113 bytes of UDP payload + 42 of headers */
 #define H2_ETHERTYPE 0x88b5		/* IEEE 802 "local experimental" */
+#define H3_SETTLE_US 1000000		/* H2: the first 0.39 s after the link came up were lost */
+#define H3_VARIANT_US 10000000
+#define H3_FIRST_WAIT_US 10000000	/* for the PC's first frame */
+#define H3_WAIT_US 2000000		/* then (the PC sends 60 a second) */
 
 /* What IOS reads and writes, each member 32-byte aligned on its own (H1). */
 #define IOS_ALIGNED __attribute__((aligned(32)))
@@ -89,33 +98,68 @@ static int ax_probe(s32 id)
 	return 0;
 }
 
-/* H2: set up, then 1000 frames, each timed. The log gets a summary, with
- * the times by bucket as so_socket.c's send_hist has them. */
-static void h2_send(Io *io, s32 id)
+/* Times by bucket, as so_socket.c's send_hist has them */
+typedef struct {
+	u32 count, min_us, max_us, hist[6];
+	u64 sum_us;
+} Times;
+
+static void time_add(Times *t, u32 us)
 {
 	static const u32 bucket_us[5] = {500, 1000, 2000, 3000, 5000};
-	SoEthDev dev;
-	u32 sent = 0, errors = 0, min_us = 0xFFFFFFFF, max_us = 0, hist[6];
-	u64 sum_us = 0, t0;
-	s32 res, last_error = 0, first[3] = {0, 0, 0};
-	u8 *frame = io->frame + so_eth_ax88179.tx_head;
-	u32 n, i, us;
 	int b;
+	if (!t->count || us < t->min_us)
+		t->min_us = us;
+	if (us > t->max_us)
+		t->max_us = us;
+	t->count++;
+	t->sum_us += us;
+	for (b = 0; b < 5 && us >= bucket_us[b]; b++)
+		;
+	t->hist[b]++;
+}
 
-	memset(&dev, 0, sizeof(dev));
-	memset(hist, 0, sizeof(hist));
-	so_eth_info(&dev.info, id, io->out);
-	dev.drv = &so_eth_ax88179;
-	if (!dev.drv->match(&dev.info)) {
-		so_log("usbscan: H2 driver doesn't match (in %02x out %02x)", dev.info.ep_in, dev.info.ep_out);
-		return;
+static void time_log(const char *what, const Times *t)
+{
+	if (t->count)
+		so_log("usbscan: %s us min %u avg %u max %u; under 0.5 1 2 3 5 ms, more: %u %u %u %u %u %u", what,
+			t->min_us, (unsigned)(t->sum_us / t->count), t->max_us, t->hist[0], t->hist[1], t->hist[2],
+			t->hist[3], t->hist[4], t->hist[5]);
+}
+
+/* Sets the AX88179 up (H2, H3). Returns start's result, or -1. */
+static int setup(Io *io, s32 id, SoEthDev *dev)
+{
+	u64 t0;
+	int res;
+	memset(dev, 0, sizeof(*dev));
+	so_eth_info(&dev->info, id, io->out);
+	dev->drv = &so_eth_ax88179;
+	if (!dev->drv->match(&dev->info)) {
+		so_log("usbscan: driver doesn't match (in %02x out %02x)", dev->info.ep_in, dev->info.ep_out);
+		return -1;
 	}
 	t0 = so_time_us();
-	res = dev.drv->start(&dev);
-	so_log("usbscan: H2 start %d in %u ms: %u Mbit %s duplex, out %02x max %u, mac %02x:%02x:%02x", (int)res,
-		(unsigned)((so_time_us() - t0) / 1000), dev.mbps, dev.full_duplex ? "full" : "half", dev.info.ep_out,
-		dev.info.max_packet, dev.mac[0], dev.mac[1], dev.mac[2]);
-	if (res < 0)
+	res = dev->drv->start(dev);
+	so_log("usbscan: start %d in %u ms: %u Mbit %s duplex, in %02x out %02x max %u, mac %02x:%02x:%02x", res,
+		(unsigned)((so_time_us() - t0) / 1000), dev->mbps, dev->full_duplex ? "full" : "half", dev->info.ep_in,
+		dev->info.ep_out, dev->info.max_packet, dev->mac[0], dev->mac[1], dev->mac[2]);
+	return res;
+}
+
+/* H2: 1000 frames back to back, each timed. */
+static void h2_send(Io *io, s32 id)
+{
+	SoEthDev dev;
+	Times t;
+	u32 sent = 0, errors = 0;
+	u64 t0;
+	s32 res, last_error = 0, first[3] = {0, 0, 0};
+	u8 *frame = io->frame + so_eth_ax88179.tx_head;
+	u32 n = 0, i;
+
+	memset(&t, 0, sizeof(t));
+	if (setup(io, id, &dev) < 0)
 		return;
 
 	/* Broadcast, from our MAC, IEEE's local experimental type, "SLPWII H2 ",
@@ -133,8 +177,7 @@ static void h2_send(Io *io, s32 id)
 		frame[27] = (u8)i;
 		n = dev.drv->tx_wrap(&dev, frame, H2_FRAME_LEN);
 		t0 = so_time_us();
-		res = so_eth_bulk(id, dev.info.ep_out, io->frame, n);
-		us = (u32)(so_time_us() - t0);
+		res = so_eth_bulk(id, dev.info.ep_out, io->frame, n, 100000);
 		if (i < 3)
 			first[i] = res;
 		if (res < 0) {
@@ -145,18 +188,103 @@ static void h2_send(Io *io, s32 id)
 			continue;
 		}
 		sent++;
-		sum_us += us;
-		min_us = us < min_us ? us : min_us;
-		max_us = us > max_us ? us : max_us;
-		for (b = 0; b < 5 && us >= bucket_us[b]; b++)
-			;
-		hist[b]++;
+		time_add(&t, (u32)(so_time_us() - t0));
 	}
 	so_log("usbscan: H2 %u of %u frames (%u bytes) sent, %u errors (last %d), results %d %d %d", sent, H2_FRAMES, n,
 		errors, (int)last_error, (int)first[0], (int)first[1], (int)first[2]);
-	if (sent)
-		so_log("usbscan: H2 us min %u avg %u max %u; under 0.5 1 2 3 5 ms, more: %u %u %u %u %u %u", min_us,
-			(unsigned)(sum_us / sent), max_us, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5]);
+	time_log("H2", &t);
+}
+
+/* H3's bulk-in queue settings, 10 s each: the chip holds received frames
+ * back until a transfer fills or its timer runs out (ax88179_link_reset). */
+static const u8 h3_queues[4][5] = {
+	{7, 0x20, 3, 0x16, 0xff},	/* A: Linux's for a 1000 Mbit link at high speed (AX88179_BULKIN_SIZE[1]) */
+	{7, 0x4f, 0, 0x12, 0xff},	/* B: Linux's at start-up ([0]) */
+	{7, 0, 0, 0x12, 0xff},		/* C: B with the timer 0 */
+	{0, 0, 0, 0x12, 0xff},		/* D: C with the control byte 0 */
+};
+
+/* H3: sends back each "SLPWII H3 " frame (from tools/usbnet/h3_echo.py) to
+ * its sender, as "SLPWII H3R", with the variant's letter in byte 28 and the
+ * number of frames in its transfer in byte 29. */
+static void h3_echo(Io *io, s32 id)
+{
+	SoEthDev dev;
+	u8 *rx = (u8 *)so_malloc(so_eth_ax88179.rx_size);	/* 26 KB: the online heap has room, the IOS heap may not */
+	u8 *reply = io->frame + so_eth_ax88179.tx_head;
+	int v;
+
+	if (!rx || setup(io, id, &dev) != 0) {
+		so_log("usbscan: H3 not run (buffer %d, no link?)", rx != NULL);
+		return;
+	}
+	so_sleep_us(H3_SETTLE_US);
+	for (v = 0; v < 4; v++) {
+		Times send, turn;
+		u32 transfers = 0, frames = 0, echoed = 0, other = 0, errors = 0, timeouts = 0, per[4] = {0, 0, 0, 0};
+		u64 end;
+		s32 res = so_eth_ax88179_rx_queue(&dev, h3_queues[v]);
+		so_log("usbscan: H3 %c queue %02x %02x %02x %02x %02x: %d", 'A' + v, h3_queues[v][0], h3_queues[v][1],
+			h3_queues[v][2], h3_queues[v][3], h3_queues[v][4], (int)res);
+		memset(&send, 0, sizeof(send));
+		memset(&turn, 0, sizeof(turn));
+		end = so_time_us() + H3_VARIANT_US;
+		while (res >= 0 && so_time_us() < end) {
+			const u8 *f;
+			u32 flen, pos = 0, nf = 0;
+			u64 t_in;
+			res = so_eth_bulk(id, dev.info.ep_in, rx, so_eth_ax88179.rx_size,
+				transfers ? H3_WAIT_US : H3_FIRST_WAIT_US);
+			if (res == SO_ETH_TIMED_OUT) {
+				timeouts++;
+				res = so_eth_usb_ioctl(0, NULL, 0, io->out, 32, 100000);	/* GETVERSION: are requests still possible? */
+				continue;
+			}
+			if (res < 0) {
+				errors++;
+				res = 0;
+				continue;
+			}
+			t_in = so_time_us();
+			transfers++;
+			while (dev.drv->rx_next(&dev, rx, (u32)res, &pos, &f, &flen)) {
+				u64 t0;
+				nf++;
+				if (flen < 30 || f[12] != (u8)(H2_ETHERTYPE >> 8) || f[13] != (u8)H2_ETHERTYPE ||
+				    memcmp(f + 14, "SLPWII H3 ", 10) != 0) {
+					other++;
+					continue;
+				}
+				if (flen > H2_FRAME_LEN)
+					flen = H2_FRAME_LEN;
+				memcpy(reply, f + 6, 6);	/* back to its sender */
+				memcpy(reply + 6, dev.mac, 6);
+				memcpy(reply + 12, f + 12, flen - 12);
+				reply[23] = 'R';
+				reply[28] = (u8)('A' + v);
+				reply[29] = (u8)nf;
+				t0 = so_time_us();
+				if (so_eth_bulk(id, dev.info.ep_out, io->frame, dev.drv->tx_wrap(&dev, reply, flen), 100000) < 0) {
+					errors++;
+					continue;
+				}
+				time_add(&send, (u32)(so_time_us() - t0));
+				time_add(&turn, (u32)(so_time_us() - t_in));
+				echoed++;
+			}
+			frames += nf;
+			per[nf < 4 ? (nf ? nf - 1 : 0) : 3]++;
+		}
+		so_log("usbscan: H3 %c: %u transfers, %u frames (1 %u, 2 %u, 3 %u, 4+ %u a transfer), %u echoed, %u other, "
+			"%u errors, %u timeouts", 'A' + v, transfers, frames, per[0], per[1], per[2], per[3], echoed, other,
+			errors, timeouts);
+		time_log(v == 0 ? "H3 A send" : v == 1 ? "H3 B send" : v == 2 ? "H3 C send" : "H3 D send", &send);
+		time_log(v == 0 ? "H3 A turn" : v == 1 ? "H3 B turn" : v == 2 ? "H3 C turn" : "H3 D turn", &turn);
+		if (res < 0) {
+			so_log("usbscan: H3 stopped (%d)", (int)res);
+			break;
+		}
+	}
 }
 
 void so_usbscan_log(int test)
@@ -210,8 +338,10 @@ void so_usbscan_log(int test)
 		if (d->vid == 0x0b95 && d->pid == 0x1790) {
 			if (ax_probe(d->device_id) < 0)
 				break;
-			if (test >= 2)
+			if (test == 2)
 				h2_send(io, d->device_id);
+			else if (test == 3)
+				h3_echo(io, d->device_id);
 		}
 	}
 	so_log("usbscan: done");
