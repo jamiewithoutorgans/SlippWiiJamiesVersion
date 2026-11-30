@@ -38,14 +38,19 @@
 #define DUMP_PER_LINE 48
 #define USBV5_IOCTL_GETVERSION 0	/* libogc usb.c: should return 0x50001 */
 
-/* What IOS reads and writes, 32-byte aligned. Never freed: a list request
- * that times out stays pending and writes here later. */
+/* What IOS reads and writes. Never freed: a list request that times out
+ * stays pending and writes here later. Each member IOS reads or writes is
+ * 32-byte aligned on its own: in H1 and H1b `in` followed the 16 bytes of
+ * queue_slots and sat 16 bytes off, and IOS refused every request that read
+ * it with -4 (IPC_EINVAL), for every device (H1b run 2, a USB drive too),
+ * while the aligned outputs (the list, GETVERSION's answer) worked. */
+#define IOS_ALIGNED __attribute__((aligned(32)))
 typedef struct {
-	usb_device_entry list[LIST_MAX];
-	u8 out[PARAMS_OUT];	/* GETDEVPARAMS's answer; GETVERSION's first */
-	struct ipcmessage msg;
-	u32 queue_slots[4];
-	s32 in[8];	/* SUSPEND_RESUME's and GETDEVPARAMS's input: the device id, then [2] */
+	usb_device_entry list[LIST_MAX] IOS_ALIGNED;
+	u8 out[PARAMS_OUT] IOS_ALIGNED;	/* GETDEVPARAMS's answer; GETVERSION's first */
+	struct ipcmessage msg IOS_ALIGNED;
+	u32 queue_slots[4] IOS_ALIGNED;
+	s32 in[8] IOS_ALIGNED;	/* SUSPEND_RESUME's and GETDEVPARAMS's input: the device id, then [2] */
 } Io;
 
 static void dump(const u8 *p)
@@ -91,7 +96,7 @@ void so_usbscan_log(void)
 	io = (Io *)heap_alloc_aligned(0, sizeof(Io), 32);	/* (not malloca: it shuts the Wii down when it fails) */
 	fd = USB_Initialize();
 	queue = io ? mqueue_create(io->queue_slots, 4) : -1;
-	so_log("usbscan: H1b ven %d queue %d", (int)fd, (int)queue);
+	so_log("usbscan: H1c ven %d queue %d", (int)fd, (int)queue);
 	if (fd < 0 || queue < 0)
 		return;
 	memset(io->out, 0, 32);

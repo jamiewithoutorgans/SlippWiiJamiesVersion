@@ -115,7 +115,36 @@ Commit `de4b0b0`, built with devkitARM on Windows. The boot and the game ran nor
   where the buffers are explains H1.
 - The same id as in H1 (`e71f0021`), and token `00210001`.
 
-Still open: whether IOS refuses these requests for every device asked from the kernel, or only for
-this adapter. Next run (no new build): H1b with a USB flash drive plugged in beside the AX88179, the
-game still on SD and replays off, so USB storage stays off and H1b asks about the drive too. Nintendont's
-USB storage makes the same requests of drives from the kernel, which suggests they work there.
+### H1b run 2, 2026-11-30: the AX88179 and a USB flash drive, game on SD, replays off
+
+The same build. The boot and the game ran normally.
+
+```
+64.872 usbscan: H1b ven 4 queue 132
+64.872 usbscan: version 0 00050001
+64.872 usbscan: 2 devices, 64 us
+64.872 usbscan: 0 0b95:1790 id e71f0022 token 00220001, params -4
+64.873 usbscan: 1 abcd:1234 id e71e0021 token 00210001, params -4
+64.873 usbscan: attach finish 0
+64.873 usbscan: 0 0b95:1790 resume -4, params -4
+64.873 usbscan: 1 abcd:1234 resume -4, params -4
+64.873 usbscan: done
+```
+
+- The drive is refused the same way, so it isn't the adapter.
+- **Cause (found in the code after this run): our input buffer was misaligned.** In `so_usbscan.c`'s
+  `Io` struct, the input `in` followed the 32-byte `struct ipcmessage` and 16 bytes of `queue_slots`,
+  at offset 0x270: 16 bytes off a 32-byte boundary. IOS wants 32-byte-aligned buffers, and `-4` is
+  `IPC_EINVAL` (Nintendont's own `usb.c` returns it for an unaligned transfer buffer). Every request
+  that read `in` failed; every one that only wrote the aligned outputs (the list at 0, GETVERSION's
+  answer at 0x180) worked. H1's input buffers had the same flaw.
+- Ids: both have the top byte e7; the second byte counts down from 0x1f as devices are added (0x1f,
+  0x1e), the low 16 bits are the token's high half.
+
+### H1c: the fix
+
+Every buffer IOS reads or writes is now 32-byte aligned on its own (offsets 0, 0x180, 0x240, 0x260,
+0x280, checked with the compiler). Otherwise H1b unchanged; the log's first line says `H1c`. Same steps;
+the run with the AX88179 alone is enough, the drive beside it is a useful check.
+
+Results: none yet.
