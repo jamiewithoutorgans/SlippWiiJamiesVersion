@@ -41,7 +41,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 extern vu32 useipl;
 extern vu32 TRIGame;
-extern u32 arcadeMode;
 extern u32 slippi_use_port_a;
 
 // EXI device selection. (per channel)
@@ -999,11 +998,6 @@ void EXIPrepareTRIGameStart()
 	memset32(ambbBackupMem, 0, 0x400);
 	memcpy(ambbBackupMem, sb311block, sizeof(sb311block));
 	memcpy(ambbBackupMem + 0x200, sb311block, sizeof(sb311block));
-	if(arcadeMode)
-	{	//standard coin settings instead of free play
-		ambbBackupMem[0x00B] = 8; ambbBackupMem[0x022] = 1; ambbBackupMem[0x023] = 0;
-		ambbBackupMem[0x20B] = 8; ambbBackupMem[0x222] = 1; ambbBackupMem[0x223] = 0;
-	}
 	memset32(ambbBackupMem + 0x400, 0xFF, 0x10000 - 0x400);
 	TRIGameStarted = true;
 }

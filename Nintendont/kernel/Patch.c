@@ -26,7 +26,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "PatchCodes.h"
 #include "PatchWidescreen.h"
 #include "PatchTimers.h"
-#include "TRI.h"
 #include "Config.h"
 #include "global.h"
 #include "patches.c"
@@ -55,7 +54,8 @@ vu32 useipl = 0, useipltri = 0;
 vu32 DisableSIPatch = 1;
 vu32 DisableEXIPatch = 0;
 
-extern vu32 TRIGame;
+/* Always TRI_NONE: Triforce arcade support is removed (see DoPatches) */
+vu32 TRIGame = TRI_NONE;
 
 #define PRS_DOL     0x131C0000
 #define PRS_EXTRACT 0x131C0020
@@ -1573,8 +1573,6 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 			write32((u32)Buffer, NewVal);
 			dbgprintf("DIP:App Switcher Size:%d MinOff:0x%08X MaxOff:0x%08X\r\n", DOLSize, DOLMinOff, DOLMaxOff);
 			PatchState |= PATCH_STATE_LOAD;
-			/* Make sure to backup ingame settings */
-			TRIBackupSettings();
 		}
 	}
 
@@ -1659,8 +1657,9 @@ void DoPatches( char *Buffer, u32 Length, u32 DiscOffset )
 	/* Datels own timer */
 	u32 DatelTimerAddr = Datel ? PatchCopy(DatelTimer, DatelTimer_size) : 0;
 
-	// NOTE: Ignore TRI Arcade setup (prune this code sometime)
-	//TRISetupGames();
+	// SlippWii: Triforce arcade support (TRI.c, GCAM.c, JVSIO.c) is removed: TRISetupGames
+	// was never called, so TRIGame stayed TRI_NONE and that code was dead. The TRIGame
+	// branches here and elsewhere are left as they were; TRIGame is always TRI_NONE.
 
 	if(TRIGame == TRI_NONE)
 	{
@@ -4146,11 +4145,6 @@ void PatchGame()
 	// Reset SI status
 	SIInit();
 	u32 SiInitSet = 0;
-
-	// Reset Triforce
-	
-	// I think we can skip this if TRI Arcade setup is disabled
-	//TRIReset();
 
 	// Didn't look for why PMW2 requires this.  ToDo
 	if ((TITLE_ID) == 0x475032 || TRIGame) // PacMan World 2 and Triforce hack

@@ -33,8 +33,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "EXI.h"
 #include "GCNCard.h"
 #include "debug.h"
-#include "GCAM.h"
-#include "TRI.h"
 #include "Patch.h"
 
 #include "SlippiMemory.h"
@@ -397,11 +395,11 @@ int _main( int argc, char *argv[] )
 	DIinit(true);
 
 /* CARD_INIT BOOT STAGE
- * Initialize TRI Arcade. Initializes EXI/memcard emulation?
+ * Initializes EXI/memcard emulation. (SlippWii: Triforce arcade support,
+ * TRIInit/GCAMInit, is gone: TRISetupGames was never called, so it was dead.)
  */
 	BootStatus(CARD_INIT, s_size, s_cnt);
 
-	TRIInit();
 	EXIInit();
 
 /* BOOT_STATUS_11 BOOT STAGE
@@ -602,7 +600,6 @@ int _main( int argc, char *argv[] )
 
 		SlippiOnlineReplayData();
 		EXIUpdateRegistersNEW();
-		GCAMUpdateRegisters();
 		BTUpdateRegisters();
 		HIDUpdateRegisters(0);
 
