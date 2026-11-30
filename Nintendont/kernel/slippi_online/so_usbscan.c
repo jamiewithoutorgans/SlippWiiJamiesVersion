@@ -10,13 +10,19 @@
  * which follows libogc's usb.c.
  *
  * The kernel's code and data regions each have about 2 KB free (2026-11-30),
- * so this is kept small: the buffers are on the online heap, and the
- * descriptors are logged as a hex dump of IOS's answer, decoded on a PC
- * (docs/driver-layer/h1-usb-scan.md), rather than decoded here.
+ * so this is kept small: the descriptors are logged as a hex dump of IOS's
+ * answer, decoded on a PC (docs/driver-layer/h1-usb-scan.md).
+ *
+ * H1b: in H1 (2026-11-30, AX88179 alone) the list showed 0b95:1790, but
+ * resume and GETDEVPARAMS both failed at once with -4. libogc's usb.c
+ * (USB_Initialize) asks GETVERSION before anything else, and Nintendont's
+ * usb.c doesn't; so this asks it first. Each step's result is logged
+ * separately: descriptors before ATTACHFINISH without a resume, then
+ * ATTACHFINISH, then resume and descriptors again, as H1 did. The buffers
+ * are on the IOS heap, where usbstorage.c keeps its own.
  */
 #define SO_FILE_ID "usbscan"
 #include "so_usbscan.h"
-#include "so_alloc.h"
 #include "so_platform.h"
 #include "so_util.h"
 #include "usb.h"
@@ -30,16 +36,16 @@
 #define LIST_TIMEOUT_US 500000
 #define LIST_TIMEOUT_MSG ((struct ipcmessage *)2)
 #define DUMP_PER_LINE 48
+#define USBV5_IOCTL_GETVERSION 0	/* libogc usb.c: should return 0x50001 */
 
-/* What IOS reads and writes, 32-byte aligned as so_malloc gives it. Never
- * freed: a list request that times out stays pending and writes here later. */
+/* What IOS reads and writes, 32-byte aligned. Never freed: a list request
+ * that times out stays pending and writes here later. */
 typedef struct {
 	usb_device_entry list[LIST_MAX];
-	u8 params_out[PARAMS_OUT];
+	u8 out[PARAMS_OUT];	/* GETDEVPARAMS's answer; GETVERSION's first */
 	struct ipcmessage msg;
 	u32 queue_slots[4];
-	s32 resume_in[8];
-	u32 params_in[8];
+	s32 in[8];	/* SUSPEND_RESUME's and GETDEVPARAMS's input: the device id, then [2] */
 } Io;
 
 static void dump(const u8 *p)
@@ -54,12 +60,26 @@ static void dump(const u8 *p)
 	}
 }
 
+/* One device request as libogc's usb.c makes it (USBV5_SuspendResume,
+ * USBV5_GetDescriptors): 32 bytes in, the device id first; [2] is "resume"
+ * for SUSPEND_RESUME and the alternate setting (0) for GETDEVPARAMS. */
+static s32 device_ioctl(s32 fd, Io *io, s32 id, s32 ioctl, s32 arg2)
+{
+	memset(io->in, 0, sizeof(io->in));
+	io->in[0] = id;
+	io->in[2] = arg2;
+	if (ioctl != USBV5_IOCTL_GETDEVPARAMS)
+		return IOS_Ioctl(fd, ioctl, io->in, sizeof(io->in), NULL, 0);
+	memset(io->out, 0, sizeof(io->out));
+	return IOS_Ioctl(fd, ioctl, io->in, sizeof(io->in), io->out, PARAMS_OUT);
+}
+
 void so_usbscan_log(void)
 {
 	struct ipcmessage *msg = NULL;
 	Io *io;
 	s32 fd, queue, timer, n, a, b;
-	u64 t0, t1, t2;
+	u64 t0;
 	int i;
 
 	/* USB storage keeps a device list request of its own pending; a second
@@ -68,12 +88,15 @@ void so_usbscan_log(void)
 		so_log("usbscan: skipped, USB storage is on");
 		return;
 	}
-	io = (Io *)so_malloc(sizeof(Io));
+	io = (Io *)heap_alloc_aligned(0, sizeof(Io), 32);	/* (not malloca: it shuts the Wii down when it fails) */
 	fd = USB_Initialize();
 	queue = io ? mqueue_create(io->queue_slots, 4) : -1;
-	so_log("usbscan: ven %d queue %d", (int)fd, (int)queue);
+	so_log("usbscan: H1b ven %d queue %d", (int)fd, (int)queue);
 	if (fd < 0 || queue < 0)
 		return;
+	memset(io->out, 0, 32);
+	a = IOS_Ioctl(fd, USBV5_IOCTL_GETVERSION, NULL, 0, io->out, 32);
+	so_log("usbscan: version %d %08x", (int)a, (unsigned)*(u32 *)io->out);
 
 	/* The first GETDEVICECHANGE on a handle is expected to answer at once
 	 * (libogc relies on that); an IOS timer ends the wait in case it doesn't. */
@@ -92,31 +115,38 @@ void so_usbscan_log(void)
 	}
 	mqueue_ack(msg, 0);	/* as usbstorage.c's __ven_change_thread does */
 	n = (s32)io->msg.result;
-	/* what usbstorage.c does after each list (USBStorage_UpdateRegisters_MainThread) */
-	IOS_Ioctl(fd, USBV5_IOCTL_ATTACHFINISH, NULL, 0, NULL, 0);
 	so_log("usbscan: %d devices, %u us", (int)n, (unsigned)(so_time_us() - t0));
+	if (n > LIST_MAX)
+		n = LIST_MAX;
 
-	for (i = 0; i < n && i < LIST_MAX; i++) {
+	/* Before ATTACHFINISH, no resume */
+	for (i = 0; i < n; i++) {
+		usb_device_entry *d = &io->list[i];
+		if (d->vid == 0x0b95 && d->pid == 0x7720)
+			continue;	/* IOS's own adapter: left alone */
+		b = device_ioctl(fd, io, d->device_id, USBV5_IOCTL_GETDEVPARAMS, 0);
+		so_log("usbscan: %d %04x:%04x id %08x token %08x, params %d", i, d->vid, d->pid,
+			(unsigned)d->device_id, (unsigned)d->token, (int)b);
+		if (b >= 0)
+			dump(io->out);
+	}
+
+	/* what usbstorage.c and libogc do after each list */
+	a = IOS_Ioctl(fd, USBV5_IOCTL_ATTACHFINISH, NULL, 0, NULL, 0);
+	so_log("usbscan: attach finish %d", (int)a);
+
+	/* After it, resume then descriptors, as usbstorage.c does */
+	for (i = 0; i < n; i++) {
 		usb_device_entry *d = &io->list[i];
 		if (d->vid == 0x0b95 && d->pid == 0x7720) {
 			so_log("usbscan: %d %04x:%04x IOS's adapter, left alone", i, d->vid, d->pid);
 			continue;
 		}
-		memset(io->resume_in, 0, sizeof(io->resume_in));
-		io->resume_in[0] = d->device_id;
-		io->resume_in[2] = 1;
-		memset(io->params_in, 0, sizeof(io->params_in));
-		io->params_in[0] = (u32)d->device_id;	/* [2] = 0: alternate setting 0 */
-		memset(io->params_out, 0, sizeof(io->params_out));
-		t0 = so_time_us();
-		a = IOS_Ioctl(fd, USBV5_IOCTL_SUSPEND_RESUME, io->resume_in, sizeof(io->resume_in), NULL, 0);
-		t1 = so_time_us();
-		b = IOS_Ioctl(fd, USBV5_IOCTL_GETDEVPARAMS, io->params_in, sizeof(io->params_in), io->params_out, PARAMS_OUT);
-		t2 = so_time_us();
-		so_log("usbscan: %d %04x:%04x id %08x resume %d %u us, params %d %u us", i, d->vid, d->pid,
-			(unsigned)d->device_id, (int)a, (unsigned)(t1 - t0), (int)b, (unsigned)(t2 - t1));
+		a = device_ioctl(fd, io, d->device_id, USBV5_IOCTL_SUSPEND_RESUME, 1);
+		b = device_ioctl(fd, io, d->device_id, USBV5_IOCTL_GETDEVPARAMS, 0);
+		so_log("usbscan: %d %04x:%04x resume %d, params %d", i, d->vid, d->pid, (int)a, (int)b);
 		if (b >= 0)
-			dump(io->params_out);
+			dump(io->out);
 	}
 	so_log("usbscan: done");
 }
