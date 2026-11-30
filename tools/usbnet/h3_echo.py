@@ -12,7 +12,7 @@ Needs Npcap (Wireshark installs it) and scapy:
     python -m pip install scapy
 Start it before the Wii boots; it stops 10 s after the last answer.
     python tools/usbnet/h3_echo.py --list
-    python tools/usbnet/h3_echo.py [--iface NAME] [--seconds 240]
+    python tools/usbnet/h3_echo.py [--iface NAME_OR_INDEX] [--seconds 240]
 """
 import argparse
 import statistics
@@ -28,7 +28,8 @@ RATE_HZ = 60
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--list', action='store_true', help='list network interfaces and exit')
-    ap.add_argument('--iface', help="the interface wired to the Wii's network (default: scapy's default)")
+    ap.add_argument('--iface', help="the interface wired to the Wii's network: its Index or Name from --list "
+                    "(default: scapy's default)")
     ap.add_argument('--seconds', type=float, default=240, help='longest run (default 240)')
     args = ap.parse_args()
     try:
@@ -38,9 +39,13 @@ def main():
     if args.list:
         conf.ifaces.show()
         return
-    iface = args.iface or conf.iface
+    if args.iface and args.iface.isdigit():
+        iface = conf.ifaces.dev_from_index(int(args.iface))
+    else:
+        iface = conf.ifaces.dev_from_name(args.iface) if args.iface else conf.iface
     mine = get_if_hwaddr(iface).lower()
-    print(f'interface: {iface} (its MAC starts {mine[:8]})')
+    print(f'interface: index {getattr(iface, "index", "?")}, {getattr(iface, "description", "") or iface} '
+          f'(its MAC starts {mine[:8]})')
     answers = [0]
 
     def seen_one(p):
