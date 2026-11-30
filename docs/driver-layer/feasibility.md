@@ -166,7 +166,8 @@ H1 is written (commit "kernel: test_usb_scan ..."); it adds no networking, only 
 
 1. This note. (done)
 2. H1 diagnostic build. (done: H1c answered it)
-3. The driver interface header and an AX88179 driver,
+3. The driver interface (proposed in [interface.md](interface.md); H2a, the first register reads,
+   in [h2a-register-read.md](h2a-register-read.md)) and an AX88179 driver,
    plus the H2/H3 tests.
 4. Netstack: ARP, IPv4, UDP, DHCP, DNS behind `so_socket.h`; PC unit tests in
    `slippi_online/tests/`.
