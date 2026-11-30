@@ -3,9 +3,9 @@
  * /dev/usb/ven, for adapters IOS has no driver for (docs/driver-layer/
  * interface.md, approved 2026-11-30).
  *
- * This is the part hardware test H2 needs: a chip driver's set-up and its
- * send header, and the USB requests drivers make. Receiving (rx_next) and
- * link reports (link) come with H3.
+ * This is the part hardware tests H2 and H3 need: a chip driver's set-up,
+ * its send header, finding frames in what it receives, and the USB requests
+ * drivers make. Link reports (link) come later.
  *
  * UNTESTED on a Wii.
  */
@@ -47,9 +47,19 @@ typedef struct SoEthDriver {
 	 * (`len` bytes). In place, no copy. Returns the bytes to send from
 	 * frame - tx_head, which must be 32-byte aligned. */
 	u32 (*tx_wrap)(SoEthDev *dev, u8 *frame, u32 len);
+	/* The largest bulk-in transfer the chip may send, as set up by start (a
+	 * receive buffer must hold it: a shorter one would split a transfer). */
+	u32 rx_size;
+	/* The next frame in a received transfer (`buf`, `len` bytes): *pos starts
+	 * at 0; returns 1 with *frame and *frame_len pointing into buf (no copy),
+	 * 0 when there are no more. Frames the chip marked bad are skipped. */
+	int (*rx_next)(SoEthDev *dev, const u8 *buf, u32 len, u32 *pos, const u8 **frame, u32 *frame_len);
 } SoEthDriver;
 
 extern const SoEthDriver so_eth_ax88179;
+/* Tests (H3): sets the AX88179's bulk-in queue (ctrl, timer low, timer high,
+ * size, inter-frame gap), which decides how long it holds received frames. */
+s32 so_eth_ax88179_rx_queue(SoEthDev *dev, const u8 q[5]);
 
 /* Fills `info` from a GETDEVPARAMS answer (`params`, PARAMS bytes). */
 #define SO_ETH_PARAMS 0xC0
@@ -72,8 +82,11 @@ s32 so_eth_usb_ioctl(s32 ioctl, void *in, u32 in_len, void *out, u32 out_len, u3
  * `data` (up to 64 bytes) needn't be aligned: it is copied. On success IOS
  * returns len + 8 (it counts the setup packet: H2a). */
 s32 so_eth_ctrl(s32 id, u8 type, u8 request, u16 value, u16 index, void *data, u16 len);
-/* A bulk transfer to or from `ep` (its top bit: in). `buf` must be 32-byte
- * aligned. Returns IOS's result. */
-s32 so_eth_bulk(s32 id, u8 ep, void *buf, u32 len);
+/* A bulk transfer to or from `ep` (its top bit: in), waited for up to
+ * `timeout_us`. `buf` must be 32-byte aligned. Returns IOS's result (the
+ * bytes moved: H2). If it times out, the transfer is cancelled; if the
+ * cancel brings its answer back, later requests can still be made (H3
+ * logs whether it does). */
+s32 so_eth_bulk(s32 id, u8 ep, void *buf, u32 len, u32 timeout_us);
 
 #endif

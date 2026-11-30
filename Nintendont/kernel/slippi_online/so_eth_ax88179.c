@@ -1,6 +1,7 @@
 /* slippi_online/so_eth_ax88179.c
- * ASIX AX88179 (0b95:1790), USB 2.0 high speed on a Wii (H1c). Set-up and
- * sending; receiving comes with H3. UNTESTED on a Wii.
+ * ASIX AX88179 (0b95:1790), USB 2.0 high speed on a Wii (H1c). Set-up,
+ * sending and finding received frames. Set-up and sending work on a Wii
+ * (H2, 2026-11-30); receiving is UNTESTED.
  *
  * Re-implemented from Linux's drivers/net/usb/ax88179_178a.c (not copied);
  * each step names the Linux function it comes from. Left out, as nothing
@@ -50,6 +51,9 @@
 #define  PHYSR_FULL 0x2000
 #define  PHYSR_LINK 0x0400
 
+#define RXHDR_CRC_ERR 0x20000000
+#define RXHDR_DROP_ERR 0x80000000
+
 #define LINK_WAIT_MS 5000
 #define LINK_POLL_MS 100
 
@@ -59,7 +63,10 @@
 /* The bulk-in queue settings Linux uses (AX88179_BULKIN_SIZE): ctrl, timer
  * low, timer high, size, inter-frame gap. Index 0 at start-up; at high speed
  * 1 for a 1000 Mbit link, 2 for 100 Mbit, 3 otherwise (ax88179_link_reset).
- * They decide how long the chip holds received frames back: H3 measures that. */
+ * They decide how long the chip holds received frames back: H3 measures that.
+ * The chip's bulk-in transfers are up to 1024 * (size + 2) bytes (Linux's
+ * rx_urb_size): 26 KB with the largest size here. */
+#define RX_SIZE (1024 * (0x18 + 2))
 static const u8 bulkin[4][5] = {
 	{7, 0x4f, 0, 0x12, 0xff},
 	{7, 0x20, 3, 0x16, 0xff},
@@ -207,4 +214,50 @@ static u32 tx_wrap(SoEthDev *dev, u8 *frame, u32 len)
 	return len + 8;
 }
 
-const SoEthDriver so_eth_ax88179 = {"AX88179", match, start, 8, tx_wrap};
+static u32 le32(const u8 *p)
+{
+	return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+}
+
+/* A transfer holds the frames, each padded to 8 bytes, then one little-endian
+ * header word per frame (some are dummies of length 0), then a word giving
+ * the number of headers (low 16 bits) and where they start (high 16 bits).
+ * A header: the frame's length in bits 16 to 28, bit 29 a CRC error, bit 31
+ * dropped. Each frame starts with 2 bytes of padding (RX_CTL_IPE)
+ * (ax88179_rx_fixup). *pos holds the next header's number (high 16 bits) and
+ * the next frame's offset (low 16). */
+static int rx_next(SoEthDev *dev, const u8 *buf, u32 len, u32 *pos, const u8 **frame, u32 *frame_len)
+{
+	u32 count, hdr_off, k = *pos >> 16, off = *pos & 0xFFFF;
+	(void)dev;
+	if (len < 4 || len > 0xFFFF)
+		return 0;
+	count = le32(buf + len - 4) & 0xFFFF;
+	hdr_off = le32(buf + len - 4) >> 16;
+	if (count * 4 + hdr_off > len - 4)
+		return 0;
+	for (; k < count; k++) {
+		u32 h = le32(buf + hdr_off + 4 * k);
+		u32 n = (h >> 16) & 0x1FFF, padded = (n + 7) & ~7u;
+		if (n == 0)
+			continue;	/* a dummy header */
+		if (off + n > hdr_off)
+			return 0;	/* past the frames: a damaged transfer */
+		if ((h & (RXHDR_CRC_ERR | RXHDR_DROP_ERR)) || n < 2 + 14) {
+			off += padded;	/* a bad frame, or too short for Ethernet: skipped */
+			continue;
+		}
+		*frame = buf + off + 2;
+		*frame_len = n - 2;
+		*pos = (k + 1) << 16 | (off + padded);
+		return 1;
+	}
+	return 0;
+}
+
+s32 so_eth_ax88179_rx_queue(SoEthDev *dev, const u8 q[5])
+{
+	return write_mac(dev, REG_RX_BULKIN_QCTRL, q, 5);
+}
+
+const SoEthDriver so_eth_ax88179 = {"AX88179", match, start, 8, tx_wrap, RX_SIZE, rx_next};

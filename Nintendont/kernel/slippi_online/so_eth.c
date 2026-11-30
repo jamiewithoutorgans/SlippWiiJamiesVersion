@@ -16,6 +16,7 @@
 #include "syscalls.h"
 #include "string.h"
 
+#define USBV5_IOCTL_CANCELENDPOINT 17	/* usb.c */
 #define USBV5_IOCTL_CTRLMSG 18		/* usb.c */
 #define USBV5_IOCTL_BULKMSG 21		/* usb.c */
 #define USB_ENDPOINT_BULK 0x02		/* usbstorage.c */
@@ -29,6 +30,7 @@ typedef struct {
 	u32 queue_slots[4] IOS_ALIGNED;
 	struct _usb_msg req IOS_ALIGNED;
 	u8 data[CTRL_MAX] IOS_ALIGNED;	/* a control request's data */
+	s32 cancel[8] IOS_ALIGNED;	/* CANCELENDPOINT's input */
 } Io;
 
 static Io *io;	/* on the IOS heap, never freed (a request that timed out may still write to it) */
@@ -83,7 +85,7 @@ s32 so_eth_usb_ioctl(s32 ioctl, void *in, u32 in_len, void *out, u32 out_len, u3
 
 /* An ioctlv of io->req, laid out as usb.c lays out a control or bulk message:
  * the message, then the data. */
-static s32 send_req(s32 ioctl, int to_host, void *data, u32 len)
+static s32 send_req(s32 ioctl, int to_host, void *data, u32 len, u32 timeout_us)
 {
 	s32 res;
 	if (stuck)
@@ -93,7 +95,7 @@ static s32 send_req(s32 ioctl, int to_host, void *data, u32 len)
 	io->req.vec[1].data = data;
 	io->req.vec[1].len = len;
 	res = IOS_IoctlvAsync(fd, ioctl, 2 - to_host, to_host, io->req.vec, queue, &io->msg);
-	return res < 0 ? res : wait_reply(REQUEST_TIMEOUT_US);
+	return res < 0 ? res : wait_reply(timeout_us);
 }
 
 s32 so_eth_ctrl(s32 id, u8 type, u8 request, u16 value, u16 index, void *data, u16 len)
@@ -113,20 +115,36 @@ s32 so_eth_ctrl(s32 id, u8 type, u8 request, u16 value, u16 index, void *data, u
 	memset(io->data, 0, sizeof(io->data));
 	if (!to_host && len)
 		memcpy(io->data, data, len);
-	res = send_req(USBV5_IOCTL_CTRLMSG, to_host, io->data, len);
+	res = send_req(USBV5_IOCTL_CTRLMSG, to_host, io->data, len, REQUEST_TIMEOUT_US);
 	if (to_host && len && res >= 0)
 		memcpy(data, io->data, len);
 	return res;
 }
 
-s32 so_eth_bulk(s32 id, u8 ep, void *buf, u32 len)
+s32 so_eth_bulk(s32 id, u8 ep, void *buf, u32 len, u32 timeout_us)
 {
+	s32 res;
 	memset(&io->req, 0, sizeof(io->req));
 	io->req.fd = id;
 	io->req.bulk.rpData = buf;
 	io->req.bulk.wLength = (u16)len;
 	io->req.bulk.bEndpoint = ep;
-	return send_req(USBV5_IOCTL_BULKMSG, (ep & USB_ENDPOINT_IN) != 0, buf, len);
+	res = send_req(USBV5_IOCTL_BULKMSG, (ep & USB_ENDPOINT_IN) != 0, buf, len, timeout_us);
+	if (res == SO_ETH_TIMED_OUT && stuck) {
+		/* Cancel it, the endpoint in the input's byte 8 as libogc's
+		 * USBV5_CancelEndpoint places its codes (Nintendont's usb.c puts it
+		 * in byte 11; which IOS reads is untested), then take its answer. */
+		memset(io->cancel, 0, sizeof(io->cancel));
+		io->cancel[0] = id;
+		io->cancel[2] = (s32)ep << 24;
+		so_log("eth: endpoint %02x timed out, cancel %d", ep,
+			(int)IOS_Ioctl(fd, USBV5_IOCTL_CANCELENDPOINT, io->cancel, sizeof(io->cancel), NULL, 0));
+		stuck = 0;
+		if (wait_reply(REQUEST_TIMEOUT_US) == SO_ETH_TIMED_OUT)
+			so_log("eth: no answer after the cancel either: no more requests");
+		res = SO_ETH_TIMED_OUT;
+	}
+	return res;
 }
 
 /* The descriptors after GETDEVPARAMS's 20-byte header, each padded to 4
