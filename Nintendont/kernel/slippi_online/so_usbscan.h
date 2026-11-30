@@ -1,5 +1,5 @@
 /* slippi_online/so_usbscan.h
- * Hardware test H1 (docs/driver-layer/feasibility.md): logs every device the
+ * Hardware tests H1 and H2a (docs/driver-layer/): logs every device the
  * Wii's /dev/usb/ven lists, with its descriptors, to learn whether IOS shows
  * a USB LAN adapter it has no driver of its own for.
  *
