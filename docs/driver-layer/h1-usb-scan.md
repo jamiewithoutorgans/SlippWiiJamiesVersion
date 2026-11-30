@@ -41,16 +41,22 @@ Afterwards, delete the `test_usb_scan=1` line and put the old `boot.dol` back.
 
 ## What to look for
 
-- `usbscan: device list: N`: how many devices IOS lists. If the AX88179 is plugged in and no
-  `0b95:1790` line appears, IOS hides it and the plan has to change.
-- `usbscan: device K: ... 0b95:1790 ...`, followed by its `interface` and `endpoint` lines. We
-  expect one vendor-class interface (`ff/ff/00`) with an interrupt-in, a bulk-in and a bulk-out
-  endpoint.
-- `idVendor [0b 95]` means IOS gives fields big-endian, and `[95 0b]` means it passes the USB
-  little-endian bytes through.
-- The `us` numbers after `resume` and `descriptors`: a first measure of what one `/dev/usb/ven` call
-  costs.
-- Any `no device list`, `refused` or a boot that hangs: report it, with the last lines of the log.
+The lines start with `usbscan:`. To keep the kernel within its memory (its code and data regions
+each have about 2 KB free), the Wii only dumps IOS's answer in hex and the descriptors are decoded
+on a PC afterwards.
+
+- `usbscan: ven F queue Q`: `/dev/usb/ven` opened (F >= 0).
+- `usbscan: N devices, T us`: how many devices IOS lists. If the AX88179 is plugged in and no line
+  with `0b95:1790` follows, IOS hides it and the plan has to change.
+- `usbscan: K 0b95:1790 id ... resume R T us, params P T us`: one device, and how long each IOS call
+  took (a first measure of what a `/dev/usb/ven` call costs). `params` >= 0 means its descriptors
+  came back.
+- Four lines `usbscan: 000 ...` to `usbscan: 090 ...`: the 192 bytes IOS answered, in hex. The
+  descriptors start at byte 20 (0x14). They show the interface class and endpoints, and the byte order
+  IOS gives multi-byte fields in (a VID of `0b95` stored as `0b 95` is big-endian, `95 0b` little).
+- `skipped, USB storage is on`: load the game from SD and turn replays off, then run again.
+- `no list after ...`, a negative number, or a boot that hangs: report it, with the last lines of the
+  log.
 
 ## Results
 
