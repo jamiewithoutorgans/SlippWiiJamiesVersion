@@ -1,6 +1,6 @@
 # The USB Ethernet driver interface: a proposal
 
-*Status: a proposal for review, 2026-11-30. No code yet. Everything about the Wii's behaviour in it
+*Status: approved 2026-11-30 (path choice as written; no changes asked). No code yet. Everything about the Wii's behaviour in it
 is UNTESTED unless it names a hardware result.*
 
 ## What it is for
@@ -154,7 +154,7 @@ From `drivers/net/usb/ax88179_178a.c`:
 
 ## Order of work
 
-1. This proposal. **(for review)**
+1. This proposal. (approved)
 2. H2a (written): the first register reads, timing one control request.
 3. `so_eth.h` and the AX88179 driver's `start` (set-up only), with H2: the chip set up, a broadcast
    frame sent 1000 times, each bulk-out timed, checked with Wireshark on a PC.
@@ -163,8 +163,7 @@ From `drivers/net/usb/ax88179_178a.c`:
 6. The TCP client.
 7. Path selection, then full games through `tools/sweep/` against `main`, measured.
 
-## Questions for you
+## Decisions
 
-- Is "the plugged-in adapter decides, IOS's path when both kinds are plugged in" the behaviour you
-  want? It needs no setting, which AGENTS.md asks for.
-- Anything here you'd want done differently before code starts?
+- 2026-11-30: the plugged-in adapter decides; IOS's path when both kinds are plugged in. Approved.
+- 2026-11-30: no changes to the proposal before code starts.
