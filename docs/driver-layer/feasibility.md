@@ -99,8 +99,8 @@ flags, and runs the host unit tests. A real build is `sh tools/build.sh` on Wind
    modules haven't claimed. We assume a non-Nintendo Ethernet adapter shows up there; that is
    unverified. One hint that it does: `usbstorage.c` skips `0b95:7720` (IOS's own adapter) when it
    walks that list for a drive, so IOS's adapter is listed there even while IOS's driver uses it.
-   **H1 (2026-11-30): yes, the AX88179 is listed, but IOS refused the first requests about it with
-   -4.** See [h1-usb-scan.md](h1-usb-scan.md); H1b looks for why. If IOS hands CDC-class devices to some other module, CDC-ECM is out. This is test H1
+   **Answered by H1c (2026-11-30): yes.** The AX88179 is listed and its descriptors come back from
+   the kernel (H1 and H1b's `-4` was a misaligned buffer of ours). See [h1-usb-scan.md](h1-usb-scan.md). If IOS hands CDC-class devices to some other module, CDC-ECM is out. This is test H1
    and it decides everything else.
 2. **Sharing `/dev/usb/ven` with USB storage.** `usbstorage.c` already owns the device-change
    query (`GETDEVICECHANGE`/`ATTACHFINISH`, its own thread) for games loaded from a USB drive. Our
@@ -131,8 +131,9 @@ Wii it runs at USB 2.0 high speed. Things to check for it:
   For latency those must be set so it never holds a frame back. Reference: Linux
   `drivers/net/usb/ax88179_178a.c`, `ax88179_reset()` (the bulk-in queue settings) and
   `ax88179_rx_fixup()`.
-- ASIX also sells a newer AX88179A under the same ID. H1's log (bcdDevice, interfaces) should show
-  which one this is before any register is written.
+- ASIX also sells a newer AX88179A under the same ID. H1c showed bcdDevice 0x0200, 3 configurations
+  and a 4th endpoint (0x05 bulk out), which suggests the A; its version register should confirm it
+  before anything is written to it.
 
 Then, ranked by how simple the driver is and how common the adapter is:
 
@@ -164,8 +165,7 @@ H1 is written (commit "kernel: test_usb_scan ..."); it adds no networking, only 
 ## Proposed order of work
 
 1. This note. (done)
-2. H1 diagnostic build. Run once: the adapter is listed, its requests refused. H1b (UNTESTED)
-   **waiting for results.**
+2. H1 diagnostic build. (done: H1c answered it)
 3. The driver interface header and an AX88179 driver,
    plus the H2/H3 tests.
 4. Netstack: ARP, IPv4, UDP, DHCP, DNS behind `so_socket.h`; PC unit tests in

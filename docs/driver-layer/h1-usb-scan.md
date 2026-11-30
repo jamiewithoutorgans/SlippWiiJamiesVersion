@@ -1,6 +1,6 @@
 # Hardware test H1: what the Wii's USB stack shows
 
-*Code: `Nintendont/kernel/slippi_online/so_usbscan.c`. Status: H1 run once (below); H1b written, UNTESTED.*
+*Code: `Nintendont/kernel/slippi_online/so_usbscan.c`. Status: answered by H1c (2026-11-30, below).*
 
 ## What it answers
 
@@ -147,4 +147,34 @@ Every buffer IOS reads or writes is now 32-byte aligned on its own (offsets 0, 0
 0x280, checked with the compiler). Otherwise H1b unchanged; the log's first line says `H1c`. Same steps;
 the run with the AX88179 alone is enough, the drive beside it is a useful check.
 
-Results: none yet.
+### H1c, 2026-11-30: the AX88179 and a USB flash drive, game on SD, replays off
+
+Commit `7e9b301`, built with devkitARM on Windows. The boot and the game ran normally. Both devices'
+descriptors came back (`params 0`) before and after `ATTACHFINISH`; the dumps were identical both
+times. Resume still answers `-4` with the aligned buffer, but the descriptors don't need it
+(`usbstorage.c` ignores its result too).
+
+Decoded on a PC (descriptors from byte 20, each padded to 4 bytes; multi-byte fields big-endian):
+
+| | AX88179 `0b95:1790` | flash drive `abcd:1234` (a check) |
+|---|---|---|
+| device | bcdUSB 0x0210, class 00/00/00, ep0 64, bcdDevice 0x0200, **3 configurations** | bcdUSB 0x0200, bcdDevice 0x0100, 1 configuration |
+| config 1 | 46 bytes, 1 interface, attributes a0, 100 mA | 32 bytes, 1 interface, 100 mA |
+| interface 0 | class **ff/ff/00** (vendor), 4 endpoints | class 08/06/50 (mass storage, bulk-only) |
+| endpoints | 0x81 interrupt, 16 bytes, interval 11 (128 ms at high speed); 0x82 bulk in 512; 0x03 bulk out 512; 0x05 bulk out 512 | 0x01 bulk out 512; 0x81 bulk in 512 |
+
+The drive decodes as an ordinary mass-storage device, which checks the decoding.
+
+What it means:
+
+- The Wii's `/dev/usb/ven` lists the AX88179 and answers requests about it from the kernel. Unknown 1
+  in feasibility.md is answered: our own driver can reach it.
+- It runs at USB 2.0 high speed (512-byte bulk packets).
+- IOS gives multi-byte descriptor fields big-endian (the VID's bytes are `0b 95`).
+- The original AX88179, which Linux's driver (`drivers/net/usb/ax88179_178a.c`) was written for, has
+  3 endpoints (0x81, 0x82, 0x03). This one has a 4th (0x05 bulk out) and 3 configurations, and
+  bcdDevice 0x0200: probably the newer AX88179A, which ASIX sells under the same ID. Unverified; the
+  chip's own version register can say, once the driver reads registers. IOS shows configuration 1
+  (the vendor one).
+- An adapter and a drive can be listed together while USB storage is off (unknown 2, in part).
+- Not measured: how long each request takes (H1c logs none); that is H2's job.
