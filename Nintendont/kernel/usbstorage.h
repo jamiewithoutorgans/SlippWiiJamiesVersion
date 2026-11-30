@@ -33,5 +33,7 @@ void USBStorage_Shutdown(void);
 
 void USBStorage_UpdateRegisters_MainThread(void);
 bool USBStorage_IsInserted_SlippiThread(void);
+/* Whether USBStorage_Startup has run (slippi_online/so_usbscan.c leaves /dev/usb/ven to it then) */
+bool USBStorage_Started(void);
 
 #endif /* __USBSTORAGE_H__ */

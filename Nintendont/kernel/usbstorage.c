@@ -678,6 +678,11 @@ bool __has_device_after_change()
 	return false;
 }
 
+bool USBStorage_Started(void)
+{
+	return __inited;
+}
+
 // Call periodically from only the main thread
 void USBStorage_UpdateRegisters_MainThread(void)
 {

@@ -201,6 +201,7 @@ typedef struct {
 	u16 test_freeze_frame;	/* tests: at this frame the kernel's main loop stops for 2 s (a freeze: no poll answered,
 				 * no disc read; so_client_log_tick's report) */
 	u16 test_hang_frame;	/* tests: at this frame the PowerPC hangs (exit.s) */
+	u8 test_usb_scan;	/* tests: at start-up, every /dev/usb/ven device and its descriptors go to the log (so_usbscan.c, test H1) */
 	u8 test_logfile_dump;	/* tests: at the online CSS, the newest file of the log's folder on the card is read back and its
 				 * first lines go to the PC's log: what a boot before wrote is really there (so_exi.c, logfile_dump).
 				 * 2: the rest of the file as well, without the stall profiler's lines (400 lines at most) */
