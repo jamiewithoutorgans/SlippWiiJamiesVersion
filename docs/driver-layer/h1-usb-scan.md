@@ -1,6 +1,6 @@
 # Hardware test H1: what the Wii's USB stack shows
 
-*Code: `Nintendont/kernel/slippi_online/so_usbscan.c`. Status: written, UNTESTED. No result yet.*
+*Code: `Nintendont/kernel/slippi_online/so_usbscan.c`. Status: H1 run once (below); H1b written, UNTESTED.*
 
 ## What it answers
 
@@ -60,4 +60,39 @@ on a PC afterwards.
 
 ## Results
 
-None yet.
+### H1, 2026-11-30: the AX88179 alone, game on SD, replays off
+
+Commit `5c78f4c`, built with devkitARM on Windows. The boot and the game ran normally.
+
+```
+94.349 usbscan: ven 4 queue 133
+94.349 usbscan: 1 devices, 101 us
+94.349 usbscan: 0 0b95:1790 id e71f0021 resume -4 37 us, params -4 36 us
+94.349 usbscan: done
+```
+
+- **IOS lists the AX88179** (`0b95:1790`) in `/dev/usb/ven`'s device list, which answered in 0.1 ms.
+  So unknown 1 in feasibility.md is answered: yes, it shows up.
+- **But IOS refused both requests about it** with `-4` (IOS's `IPC_EINVAL`, if the kernel's codes are
+  libogc's), each in under 40 us: IOS rejected them without reaching the device. So no descriptors.
+- The device id `e71f0021`: if IOS packs ids as Dolphin's emulation does (a byte, an index, a 16-bit
+  number), that is index 0x1f and number 0x21. Unverified.
+
+What H1 did differently from libogc's `usb.c`, which homebrew uses successfully with this interface:
+it never asked `GETVERSION` (libogc asks it first and goes on only on `0x50001`), and its buffers were
+on the online heap rather than the IOS heap. The requests' layouts are the same as libogc's.
+
+### H1b: what it changes
+
+The same steps and config line as H1. It now:
+
+1. asks `GETVERSION` first and logs IOS's answer (`usbscan: version 0 00050001` expected);
+2. asks for each device's descriptors right after the list, before `ATTACHFINISH`, with no resume
+   (`usbscan: K vid:pid id ... token ..., params P`);
+3. logs `ATTACHFINISH`'s result (`usbscan: attach finish A`);
+4. then resumes and asks again, as H1 did (`usbscan: K vid:pid resume R, params P`).
+
+Its buffers are on the IOS heap, where `usbstorage.c` keeps its own. Any `params` of 0 or more is
+followed by the hex dump.
+
+Results: none yet.

@@ -98,7 +98,9 @@ flags, and runs the host unit tests. A real build is `sh tools/build.sh` on Wind
 1. **Can `/dev/usb/ven` see the adapter?** IOS58's `/dev/usb/ven` lists devices that IOS's other
    modules haven't claimed. We assume a non-Nintendo Ethernet adapter shows up there; that is
    unverified. One hint that it does: `usbstorage.c` skips `0b95:7720` (IOS's own adapter) when it
-   walks that list for a drive, so IOS's adapter is listed there even while IOS's driver uses it. If IOS hands CDC-class devices to some other module, CDC-ECM is out. This is test H1
+   walks that list for a drive, so IOS's adapter is listed there even while IOS's driver uses it.
+   **H1 (2026-11-30): yes, the AX88179 is listed, but IOS refused the first requests about it with
+   -4.** See [h1-usb-scan.md](h1-usb-scan.md); H1b looks for why. If IOS hands CDC-class devices to some other module, CDC-ECM is out. This is test H1
    and it decides everything else.
 2. **Sharing `/dev/usb/ven` with USB storage.** `usbstorage.c` already owns the device-change
    query (`GETDEVICECHANGE`/`ATTACHFINISH`, its own thread) for games loaded from a USB drive. Our
@@ -162,7 +164,8 @@ H1 is written (commit "kernel: test_usb_scan ..."); it adds no networking, only 
 ## Proposed order of work
 
 1. This note. (done)
-2. H1 diagnostic build. (written, UNTESTED) **Waiting for results.**
+2. H1 diagnostic build. Run once: the adapter is listed, its requests refused. H1b (UNTESTED)
+   **waiting for results.**
 3. The driver interface header and an AX88179 driver,
    plus the H2/H3 tests.
 4. Netstack: ARP, IPv4, UDP, DHCP, DNS behind `so_socket.h`; PC unit tests in
