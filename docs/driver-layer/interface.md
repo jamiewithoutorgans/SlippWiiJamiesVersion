@@ -163,7 +163,27 @@ From `drivers/net/usb/ax88179_178a.c`:
 6. The TCP client.
 7. Path selection, then full games through `tools/sweep/` against `main`, measured.
 
+## Memory budget
+
+The kernel's regions are fixed (`Nintendont/kernel/kernel.ld`), and the memory around them is taken:
+the online heap at 0x12E00000, the disc read buffer at 0x12E80000, the stack region full. Room for this
+work comes from inside the kernel. Measured with arm-none-eabi-gcc 13.2 (devkitARM lays out a little
+differently; the build fails with `region ... overflowed by N bytes` if it doesn't fit):
+
+| Build | Code region free | Data region free |
+|---|---|---|
+| `main` (64063d0) | 2088 | 2284 |
+| with H2a (2ccbc51) | 784 | 1900 |
+| Triforce support removed (2dbcfc2) | 10512 | 2668 |
+
+The driver and the IP stack are estimated at 12 to 18 KB of code, so this isn't enough for all of it.
+When the free space nears the limit we revisit; the next candidates are building `so_selftest.c`
+(about 7 KB) only into test builds, and `-Os` for cold kernel files (only with measurements).
+Read-only tables of the new code can also go into the code region, as `so_tls.c`'s do.
+
 ## Decisions
 
 - 2026-11-30: the plugged-in adapter decides; IOS's path when both kinds are plugged in. Approved.
 - 2026-11-30: no changes to the proposal before code starts.
+- 2026-11-30: make room by removing Triforce arcade support (dead code in SlippWii); revisit
+  when the space nears the limit.
