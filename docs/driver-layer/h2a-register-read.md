@@ -1,7 +1,7 @@
 # Hardware test H2a: the first reads from the AX88179
 
-*Code: `Nintendont/kernel/slippi_online/so_usbscan.c` (`ax_probe`). Status: written, UNTESTED. No
-result yet.*
+*Code: `Nintendont/kernel/slippi_online/so_usbscan.c` (`ax_probe`). Status: run once, 2026-11-30
+(below).*
 
 ## What it answers
 
@@ -60,4 +60,30 @@ usbscan: ax phy R [lo hi ..] T us
 
 ## Results
 
-None yet.
+### 2026-11-30: the AX88179 (and a USB flash drive), game on SD, replays off
+
+Commits `2ccbc51` (H2a) and `2dbcfc2` (Triforce support removed), built with devkitARM on Windows.
+
+```
+50.159 usbscan: ax usb 9 [02 00 00] 904 us
+50.160 usbscan: ax status 9 [06 00 00] 903 us
+50.161 usbscan: ax mac 14 [00 05 1b] 910 us
+50.162 usbscan: ax phy 10 [00 00 00] 912 us
+```
+
+- **The kernel can talk to the chip.** All four vendor control reads worked, with the layout of
+  Nintendont's `usb.c` and `wValue`/`wIndex` passed as native (big-endian) numbers.
+- **A control read's result is the data length plus 8** (9, 9, 14, 10 for 1, 1, 6, 2 bytes): IOS
+  counts the 8-byte setup packet. A driver checking "did I get N bytes" must expect N + 8.
+- **`usb` = 0x02: high speed**, as H1c's descriptors said.
+- **`status` = 0x06: bit 0x04 is set**, which Linux reads as a UA2 chip (`ax88179_led_setting()`).
+  Bit 0x02's meaning isn't in the Linux driver. AX88179 or AX88179A is still open.
+- **`mac` starts `00 05 1b`**: a real maker prefix (not zero, not all-ones, not multicast). The rest
+  isn't logged.
+- **`phy` = 0x0000: no link reported.** Expected before set-up: Linux powers the PHY up in
+  `ax88179_reset()` (`AX_PHYPWR_RSTCTL`), and H2a writes nothing. Unconfirmed whether a cable was
+  plugged in for this run.
+- **One control request takes about 0.9 ms** (903 to 912 us, very steady), from asking IOS to the
+  answer, the timer's set-up included. That is a control transfer (setup, data and status stages),
+  not the bulk transfer packets will use, so it is a hint about the cost of `/dev/usb/ven`, not
+  H2's answer. For comparison, IOS's `sendto` takes about 2 ms (docs/FINDINGS.md).
